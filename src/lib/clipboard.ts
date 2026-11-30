@@ -41,7 +41,7 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** Copy a card link as a titled HTML anchor, with its canonical URL as plain text. */
+/** Copy a titled hyperlink, with the title and canonical URL in the plain-text version. */
 export async function copyCardLink(url: string, label: string): Promise<boolean> {
   let href: string;
   try {
@@ -50,14 +50,16 @@ export async function copyCardLink(url: string, label: string): Promise<boolean>
     href = parsed.toString();
   } catch { return false; }
   if (typeof document === 'undefined') return false;
+  const title = label.replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
+  const plainText = title && title !== href ? `${title}\n${href}` : href;
   const anchor = document.createElement('a');
   anchor.href = href;
-  anchor.textContent = label.trim() || href;
+  anchor.textContent = title || href;
   const html = anchor.outerHTML;
   if (window.isSecureContext && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
     try {
       await navigator.clipboard.write([new ClipboardItem({
-        'text/plain': new Blob([href], { type: 'text/plain' }),
+        'text/plain': new Blob([plainText], { type: 'text/plain' }),
         'text/html': new Blob([html], { type: 'text/html' }),
       })]);
       return true;
@@ -82,11 +84,11 @@ export async function copyCardLink(url: string, label: string): Promise<boolean>
   const onCopy = (event: ClipboardEvent) => {
     if (!event.clipboardData) return;
     try {
-      event.clipboardData.setData('text/plain', href);
+      event.clipboardData.setData('text/plain', plainText);
       event.clipboardData.setData('text/html', html);
       event.preventDefault();
       transferred = true;
-    } catch { /* Older browsers can still copy the plain URL below. */ }
+    } catch { /* Older browsers can still copy plain text below. */ }
   };
   const selectEditor = () => {
     editor.focus({ preventScroll: true });
@@ -98,9 +100,9 @@ export async function copyCardLink(url: string, label: string): Promise<boolean>
     selectEditor();
     const copied = document.execCommand('copy');
     if (!copied || transferred) return copied;
-    // If an old browser cannot set both MIME types, retain a usable URL rather
-    // than leaving only the title as text. Keep the same focus/selection guard.
-    editor.textContent = href;
+    // Keep both lines in the selection when the browser cannot set MIME data.
+    editor.style.whiteSpace = 'pre-wrap';
+    editor.textContent = plainText;
     selectEditor();
     return document.execCommand('copy');
   } catch { return false; }

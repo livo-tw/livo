@@ -4,6 +4,7 @@ import { qaDeepLinkUrl } from '@/lib/appDeepLink';
 
 const url = 'https://livo.example.com/demo/?task=saved-task';
 const label = 'EX-12 · Example card';
+const plainText = `${label}\n${url}`;
 let exec: ReturnType<typeof vi.fn<() => boolean>>;
 let clipboard: Map<string, string>;
 let previousUrl: string;
@@ -27,14 +28,25 @@ afterEach(() => {
 });
 
 describe('card link clipboard formats', () => {
-  it('copies a titled HTML anchor and the canonical URL on plain HTTP', async () => {
+  it('includes the title when the destination uses plain text on HTTP', async () => {
     await expect(copyCardLink(url, label)).resolves.toBe(true);
-    expect(clipboard.get('text/plain')).toBe(url);
+    expect(clipboard.get('text/plain')).toBe(plainText);
     const html = new DOMParser().parseFromString(clipboard.get('text/html')!, 'text/html');
     expect(html.querySelector('a')?.textContent).toBe(label);
     expect(html.querySelector('a')?.href).toBe(url);
     expect(exec).toHaveBeenCalledExactlyOnceWith('copy');
     expect(document.querySelector('[contenteditable]')).toBeNull();
+  });
+
+  it('copies a Bug title and URL as two lines even if the title contains line breaks', async () => {
+    const bugUrl = 'https://livo.example.com/?qa=saved-bug';
+    await expect(copyCardLink(bugUrl, '  Bug title\r\ncontinued  ')).resolves.toBe(true);
+    expect(clipboard.get('text/plain')).toBe(`Bug title continued\n${bugUrl}`);
+  });
+
+  it.each(['   ', url])('copies the URL once when there is no separate title', async title => {
+    await expect(copyCardLink(url, title)).resolves.toBe(true);
+    expect(clipboard.get('text/plain')).toBe(url);
   });
 
   it('escapes untrusted card titles and URL attribute content instead of copying executable HTML', async () => {
@@ -87,11 +99,11 @@ describe('card link clipboard formats', () => {
     expect(document.querySelector('[contenteditable]')).toBeNull();
   });
 
-  it('retains a usable plain URL when a legacy browser cannot set clipboard MIME data', async () => {
+  it('copies the title and URL when a legacy browser cannot set clipboard MIME data', async () => {
     const selected: string[] = [];
     exec.mockImplementation(() => { selected.push(window.getSelection()?.toString() || ''); return true; });
     await expect(copyCardLink(url, label)).resolves.toBe(true);
-    expect(selected).toEqual([label, url]);
+    expect(selected).toEqual([label, plainText]);
   });
 
   it('uses ClipboardItem when supported, with separate HTML and plain blobs', async () => {
@@ -105,7 +117,7 @@ describe('card link clipboard formats', () => {
     const read = (blob: Blob) => new Promise<string>((resolve, reject) => {
       const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsText(blob);
     });
-    expect(await read(data['text/plain'])).toBe(url);
+    expect(await read(data['text/plain'])).toBe(plainText);
     expect(await read(data['text/html'])).toContain('EX-12');
     expect(exec).not.toHaveBeenCalled();
   });
@@ -116,7 +128,7 @@ describe('card link clipboard formats', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write: vi.fn().mockRejectedValue(new Error('Denied')) } });
     await expect(copyCardLink(url, label)).resolves.toBe(true);
     expect(clipboard.get('text/html')).toContain(label);
-    expect(clipboard.get('text/plain')).toBe(url);
+    expect(clipboard.get('text/plain')).toBe(plainText);
   });
 
   it.each(['/', '/demo/'])('builds a clean QA deep link under %s rather than copying the current query', base => {

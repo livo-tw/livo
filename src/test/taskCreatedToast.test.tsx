@@ -54,7 +54,7 @@ describe('created task links', () => {
     expect([...url.searchParams]).toEqual([['task', id]]);
   });
 
-  it('copies through the HTTP fallback and keeps the view link available', async () => {
+  it('copies the title and URL through the HTTP fallback and keeps the view link available', async () => {
     let copied = '';
     execCopy.mockImplementation(() => {
       const event = new Event('copy', { bubbles: true, cancelable: true });
@@ -67,7 +67,7 @@ describe('created task links', () => {
 
     await waitFor(() => expect(screen.getByText('task.linkCopied')).toBeInTheDocument());
     expect(execCopy).toHaveBeenCalledWith('copy');
-    expect(copied).toBe(`${window.location.origin}/?task=saved-task-id`);
+    expect(copied).toBe(`${savedTask.taskKey} · ${savedTask.title}\n${window.location.origin}/?task=saved-task-id`);
     expect(screen.getByRole('link', { name: 'task.viewCreatedTask EX-99' })).toBeInTheDocument();
   });
 
