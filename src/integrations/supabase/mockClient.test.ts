@@ -22,6 +22,14 @@ beforeEach(async () => {
 });
 
 describe('mockClient filters', () => {
+  it('dates the showcase sprint names from their seeded starts and keeps their task IDs stable', async () => {
+    const result = await db.from('sprints').select('id,name,started_at,is_active').order('started_at');
+    const sprints = result.data as { id: string; name: string; started_at: string; is_active: boolean }[];
+    expect(sprints).toHaveLength(12);
+    expect(sprints.filter(s => s.is_active).map(s => s.id)).toEqual(['sprint-12']);
+    expect(new Set(sprints.map(s => s.name)).size).toEqual(sprints.length);
+    for (const sprint of sprints) expect(sprint.name.split('W')[0]).toBe(sprint.started_at.slice(0, 7).replace('-', ''));
+  });
   it('keeps approvals enabled in the isolated demo data', async () => {
     const result = await db.from('system_settings').select('value').eq('key', 'feature_toggles').single();
     expect(result.data).toMatchObject({ value: { approvals: true } });

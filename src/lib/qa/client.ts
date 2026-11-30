@@ -9,6 +9,8 @@ import { defaultQaDisplaySettings, validateQaDisplaySettings, type QaDisplaySett
 import { canManageQaConfiguration, parseQaFieldConfiguration, validateQaFieldConfiguration, type QaFieldConfiguration } from './fields';
 import { qaVersionSuggestions } from './versions';
 import { randomUUID } from '@/lib/generateId';
+import { IS_DEMO_PRO } from '@/lib/demoMode';
+import { createDemoQaBoard } from './demoSeed';
 import { applyQaCommand, canQaDelete, compareQaIssues, createQaIssue, matchesQaListFilters, normalizeQaListFilters, qaEventAttachmentIds, qaEventDetail, qaIdSearch, QA_MAX_FILE_BYTES, QA_PART_BYTES, QA_STATES, qaCommentAttachmentIds, QaError } from './domain';
 import type { QaAttachment, QaCommand, QaComment, QaContext, QaCreateInput, QaDetail, QaIssue, QaListInput, QaListResult, QaUpload, QaCoordination } from './domain';
 
@@ -18,7 +20,7 @@ export class QaClientError extends Error {
 const qaInvalidFilter = (): never => { throw new QaError('qa_invalid_filter'); };
 
 // Demo data never leaves this tab or enters the real task tables.
-const demoIssues = new Map<string, QaDetail>();
+const demoIssues = IS_DEMO_PRO ? createDemoQaBoard() : new Map<string, QaDetail>();
 const demoFiles = new Map<string, Blob>();
 const demoPendingAttachments = new Map<string, { attachment: QaAttachment; workspaceId: string }>();
 const demoCommands = new Map<string, unknown>();

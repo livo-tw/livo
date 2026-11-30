@@ -4,6 +4,8 @@ import { toast } from 'sonner';
 import i18n from '@/i18n';
 import { getPermissions, type Permissions, type MemberRole } from '@/lib/permissions';
 import { type ThemeKey, applyTheme } from '@/lib/themes';
+import { IS_DEMO_PRO } from '@/lib/demoMode';
+import { demoIdentity } from '@/lib/demoIdentity';
 import type { User } from '@/types';
 
 export function useAuthState(users: User[], usersLoaded: boolean) {
@@ -34,6 +36,10 @@ export function useAuthState(users: User[], usersLoaded: boolean) {
 
   const setCurrentMemberId = useCallback((id: string) => {
     setCurrentMemberIdInternal(id);
+    if (IS_DEMO_PRO) {
+      demoIdentity.memberId = id || null;
+      return;
+    }
     if (id) localStorage.setItem('currentMemberId', id);
     else localStorage.removeItem('currentMemberId');
   }, []);

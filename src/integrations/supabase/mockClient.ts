@@ -1,11 +1,13 @@
 import { taskWorkMockCommand, workMockMoveSubtasks, workMockPatch } from './taskWorkMock';
 import { TaskWorkError, taskWorkError } from '@/lib/taskWork/core';
-import { mockApprovalCommand } from './mockApprovalCommands';
+import { mockApprovalCommand, seedDemoApproval } from './mockApprovalCommands';
+import { demoIdentity } from '@/lib/demoIdentity';
 // Mock Supabase Client for local development without Docker/Supabase
 // Stores all data in-memory. Pre-seeded with statuses, members, and demo data.
 
 import { seedAllDemoData } from './seedData';
 import { IS_DEMO_PRO } from '@/lib/demoMode';
+import { FEATURE_TOGGLES } from '@/lib/featureToggles';
 import { seedKnowledgeMock, knowledgeMockDefaults, knowledgeMockUpdate } from './knowledgeMock';
 import { knowledgeWorkMock, knowledgeMockVisible, knowledgeMockWriteGuard, knowledgeMockRestoreAvailable, knowledgeMockHasData, knowledgeMockForgetDeleted } from './knowledgeWorkMock';
 import { KnowledgeWorkError, knowledgeWorkError } from '@/lib/knowledgeWork/core';
@@ -36,6 +38,12 @@ const AUTH_CREDENTIALS: Record<string, { password: string; authId: string }> = {
 let currentSession: AuthSession | null = null;
 const demoSlackLink = { disabled: false, mode: 'email' as const, linked: null as null };
 const authListeners: Array<(event: string, session: AuthSession | null) => void> = [];
+
+function mockActorAuthId(): string | undefined {
+  if (!currentSession || !IS_DEMO_PRO || !demoIdentity.memberId) return currentSession?.user.id;
+  const member = db.members.find(row => row.id === demoIdentity.memberId && row.is_active === true);
+  return typeof member?.auth_id === 'string' ? member.auth_id : undefined;
+}
 
 // ─── 20 Team Members ────────────────────────────────────────────────────
 
@@ -91,7 +99,7 @@ function initializeData() {
 
   // ── Members (20 people) ──
   db['members'] = MEMBERS.map(m => ({
-    ...m, is_active: true, auth_id: `auth-${m.id}`,
+    ...m, is_active: true, auth_id: `auth-${m.id}`, is_qa_admin: IS_DEMO_PRO && m.id === 'm-017',
   }));
 
   // ── Initialize all empty tables ──
@@ -112,7 +120,18 @@ function initializeData() {
     task.assignee_revision ??= 0; task.reviewer_revision ??= 0;
     task.assignee_acknowledged_at ??= null; task.reviewer_acknowledged_at ??= null;
   }
-  db['system_settings'] = [{ key: 'feature_toggles', value: { approvals: true }, updated_at: new Date().toISOString() }];
+  const updatedAt = new Date().toISOString();
+  const features = IS_DEMO_PRO
+    ? Object.fromEntries(FEATURE_TOGGLES.map(({ key }) => [key, true]))
+    : { approvals: true, qa: false };
+  db['system_settings'] = [{ key: 'feature_toggles', value: features, updated_at: updatedAt }];
+  if (IS_DEMO_PRO) {
+    db['system_settings'].push({
+      key: 'deployment_queue',
+      value: { version: 1, enabled: true, taskStatusIds: ['s5'], operatorMemberIds: ['m-001'] },
+      updated_at: updatedAt,
+    });
+  }
   seedKnowledgeMock(db);
 
   // Restore auth session.
@@ -120,6 +139,8 @@ function initializeData() {
   // (jianhong, m-001) purely in-memory — NO localStorage write, so the
   // session dies with the tab and never leaks to a real visitor.
   if (IS_DEMO_PRO) {
+    demoIdentity.memberId = null;
+    seedDemoApproval(db, uuid);
     currentSession = {
       user: { id: 'auth-m-001', email: 'jianhong@livo.test' },
       access_token: 'demo-pro-session',
@@ -294,7 +315,7 @@ class InsertBuilder extends MockQuery {
     const arr = tbl(this.t);
     const inserted: DbRow[] = [];
     for (const r of this.rows) {
-      knowledgeMockWriteGuard(db,currentSession?.user.id,this.t,null,r);
+      knowledgeMockWriteGuard(db,mockActorAuthId(),this.t,null,r);
       const row = withInsertDefaults(this.t, clone(r));
       if(this.t==='notifications' && planningMockSuppressed(db,row)) continue;
       arr.push(row);
@@ -357,8 +378,11 @@ class SelectBuilder extends FilterBuilder {
   protected run(): DbRow[] {
     if(['task_work_receipts','task_work_contexts','task_work_internal_versions'].includes(this.t))throw new TaskWorkError('work_forbidden');
     let rows = clone(tbl(this.t)).filter(r => matches(r, this.filters));
-    if(this.t.startsWith('kb_')||this.t==='field_locks')rows=rows.filter(r=>knowledgeMockVisible(db,currentSession?.user.id,this.t,r));
-    if(this.t==='task_reminder_preferences') { const actor=planningMockActor(db,currentSession?.user.id); rows=rows.filter(r=>r.member_id===actor); }
+    if(this.t.startsWith('kb_')||this.t==='field_locks') {
+      const authId = mockActorAuthId();
+      rows = rows.filter(row => knowledgeMockVisible(db, authId, this.t, row));
+    }
+    if(this.t==='task_reminder_preferences') { const actor=planningMockActor(db,mockActorAuthId()); rows=rows.filter(r=>r.member_id===actor); }
     if (this._order) {
       const { col, asc } = this._order;
       rows.sort((a: DbRow, b: DbRow) => {
@@ -397,7 +421,7 @@ class UpdateBuilder extends FilterBuilder {
     if(this.t.startsWith('task_work_'))throw new TaskWorkError('work_forbidden');
     if (['task_deadline_history','task_reminder_preferences'].includes(this.t)) throw new TaskPlanningError('planning_forbidden');
     if (this.t==='tasks') {
-      const actor=planningMockActor(db,currentSession?.user.id);
+      const actor=planningMockActor(db,mockActorAuthId());
       const prepared=arr.map((r,i)=>matches(r,this.filters)?{i,...withWorkTaskUpdate(r,clone(this.vals),actor)}:null).filter(x=>x!==null);
       const before=arr.slice();
       // Moved parents take their subtasks along; any refused subtask rolls the whole update back.
@@ -409,7 +433,7 @@ class UpdateBuilder extends FilterBuilder {
     }
     arr.forEach((row, i) => {
       if (matches(row, this.filters)) {
-        knowledgeMockWriteGuard(db,currentSession?.user.id,this.t,row,this.vals);
+        knowledgeMockWriteGuard(db,mockActorAuthId(),this.t,row,this.vals);
         arr[i] = this.t === 'kb_pages' ? knowledgeMockUpdate(db, row, clone(this.vals)) : workMockPatch(db,this.t,row,clone(this.vals));
         updated.push(arr[i]);
       }
@@ -435,7 +459,7 @@ class DeleteBuilder extends FilterBuilder {
     if(['tasks','members','projects','comments','checks','todos','task_specs','task_attachments','qa_issues'].includes(this.t) && !this.filters.some(f=>f.op==='eq'||f.op==='in') && knowledgeMockHasData(db)) throw new KnowledgeWorkError('knowledge_requires_server_restore',409);
     const deleted: DbRow[] = [];
     for (let i = arr.length - 1; i >= 0; i--) {
-      if (matches(arr[i], this.filters)) {knowledgeMockWriteGuard(db,currentSession?.user.id,this.t,arr[i],{});const [row]=arr.splice(i, 1);deleted.push(row);if(this.t==='tasks')sprintMockTaskChange(db,row,{...row,sprint_id:null});knowledgeMockForgetDeleted(db,this.t,row);}
+      if (matches(arr[i], this.filters)) {knowledgeMockWriteGuard(db,mockActorAuthId(),this.t,arr[i],{});const [row]=arr.splice(i, 1);deleted.push(row);if(this.t==='tasks')sprintMockTaskChange(db,row,{...row,sprint_id:null});knowledgeMockForgetDeleted(db,this.t,row);}
     }
     return deleted;
   }
@@ -503,7 +527,7 @@ class TableRef {
         result.push(inserted);
       } else if (!opts?.ignoreDuplicates) {
         if(this.t==='tasks') {
-          const change=withWorkTaskUpdate(arr[idx],row,planningMockActor(db,currentSession?.user.id)),before=arr.slice();
+          const change=withWorkTaskUpdate(arr[idx],row,planningMockActor(db,mockActorAuthId())),before=arr.slice();
           try { arr[idx]=change.row; workMockMoveSubtasks(db,before[idx],change.row); } catch(error) { arr.splice(0,arr.length,...before); throw error; }
           for (const updated of arr) sprintMockTaskChange(db, before.find(old => old.id === updated.id) ?? null, updated);
           if(change.history) tbl('task_deadline_history').push(change.history);
@@ -529,14 +553,16 @@ class MockAuth {
       access_token: `mock-token-${entry.authId}`,
     };
     currentSession = session;
-    localStorage.setItem('mock-auth-session', JSON.stringify(session));
+    if (IS_DEMO_PRO) demoIdentity.memberId = null;
+    else localStorage.setItem('mock-auth-session', JSON.stringify(session));
     setTimeout(() => authListeners.forEach(fn => fn('SIGNED_IN', session)), 0);
     return { data: { user: session.user, session }, error: null };
   }
 
   async signOut() {
     currentSession = null;
-    localStorage.removeItem('mock-auth-session');
+    if (IS_DEMO_PRO) demoIdentity.memberId = null;
+    else localStorage.removeItem('mock-auth-session');
     authListeners.forEach(fn => fn('SIGNED_OUT', null));
     return { error: null };
   }
@@ -589,13 +615,13 @@ interface ManageMemberBody {
 class MockFunctions {
   async invoke(fnName: string, opts?: { body?: Record<string, unknown> }) {
     const body = opts?.body || {};
-    if(fnName==='knowledge-restore-check'){try{return {data:{available:knowledgeMockRestoreAvailable(db,currentSession?.user.id)},error:null};}catch(error){return {data:null,error:{message:knowledgeWorkError(error).code}};}}
-    if(fnName==='knowledge-work'){try{return {data:await knowledgeWorkMock(db,currentSession?.user.id,body),error:null};}
+    if(fnName==='knowledge-restore-check'){try{return {data:{available:knowledgeMockRestoreAvailable(db,mockActorAuthId())},error:null};}catch(error){return {data:null,error:{message:knowledgeWorkError(error).code}};}}
+    if(fnName==='knowledge-work'){try{return {data:await knowledgeWorkMock(db,mockActorAuthId(),body),error:null};}
       catch(error){return {data:{error:knowledgeWorkError(error).code},error:null};}}
-    if(fnName==='task-work-command') {try{return {data:taskWorkMockCommand(db,currentSession?.user.id,body),error:null as null};}
+    if(fnName==='task-work-command') {try{return {data:taskWorkMockCommand(db,mockActorAuthId(),body),error:null as null};}
       catch(error){return {data:{error:taskWorkError(error).code},error:null as null};}}
     if (fnName === 'approval-command') {
-      try { return {data:mockApprovalCommand(db,currentSession?.user.id,body,uuid),error:null}; }
+      try { return {data:mockApprovalCommand(db,mockActorAuthId(),body,uuid),error:null}; }
       catch (error) { return {data:{error:error instanceof Error ? error.message : 'approval_invalid_input'},error:null}; }
     }
 
@@ -731,11 +757,11 @@ export class MockSupabaseClient {
   // so the real HMAC path stays completely untouched.
   async rpc(fnName: string, _params?: Record<string, unknown>): Promise<ThenableResult> {
     if (fnName === 'livo_sprint_command') {
-      try { return { data: sprintMockCommand(db, currentSession?.user.id, _params?.p_command), error: null }; }
+      try { return { data: sprintMockCommand(db, mockActorAuthId(), _params?.p_command), error: null }; }
       catch (error) { return { data: null, error: { message: error instanceof Error ? error.message : 'sprint_invalid_input' } }; }
     }
     if (['livo_set_task_reminder','livo_set_task_deadline'].includes(fnName)) {
-      try { return {data:planningMockRpc(db,currentSession?.user.id,fnName,_params||{}),error:null}; }
+      try { return {data:planningMockRpc(db,mockActorAuthId(),fnName,_params||{}),error:null}; }
       catch(e) { return {data:null,error:{message:e instanceof TaskPlanningError?e.code:'planning_failed'}}; }
     }
     switch (fnName) {

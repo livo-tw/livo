@@ -157,22 +157,18 @@ export function seedAllDemoData(db: Record<string, Record<string, unknown>[]>) {
   ];
 
   // Sprint definitions: 12 bi-weekly sprints spanning ~6 months
-  const SPRINTS = [
-    { id: 'sprint-1',  name: '202510W1', weeksAgo: 24, completed: true },
-    { id: 'sprint-2',  name: '202510W3', weeksAgo: 22, completed: true },
-    { id: 'sprint-3',  name: '202511W1', weeksAgo: 20, completed: true },
-    { id: 'sprint-4',  name: '202511W3', weeksAgo: 18, completed: true },
-    { id: 'sprint-5',  name: '202512W1', weeksAgo: 16, completed: true },
-    { id: 'sprint-6',  name: '202512W3', weeksAgo: 14, completed: true },
-    { id: 'sprint-7',  name: '202601W1', weeksAgo: 12, completed: true },
-    { id: 'sprint-8',  name: '202601W3', weeksAgo: 10, completed: true },
-    { id: 'sprint-9',  name: '202602W1', weeksAgo: 8, completed: true },
-    { id: 'sprint-10', name: '202602W3', weeksAgo: 6, completed: true },
-    { id: 'sprint-11', name: '202603W1', weeksAgo: 4, completed: true },
-    { id: 'sprint-12', name: '202603W3', weeksAgo: 2, completed: false },  // current active sprint
-  ];
+  const sprintCount = 12;
+  const monthlySprints = new Map<string, number>();
+  const SPRINTS = Array.from({ length: sprintCount }, (_, index) => {
+    const weeksAgo = (sprintCount - index) * 2;
+    const startedAt = today(-weeksAgo * 7);
+    const month = startedAt.slice(0, 7).replace('-', '');
+    const number = (monthlySprints.get(month) ?? 0) + 1;
+    monthlySprints.set(month, number);
+    return { id: `sprint-${index + 1}`, name: `${month}W${number}`, startedAt, weeksAgo, completed: index < sprintCount - 1 };
+  });
 
-  const CURRENT_SPRINT_ID = 'sprint-12';
+  const CURRENT_SPRINT_ID = SPRINTS[sprintCount - 1].id;
 
   // ─── Seed Product Lines ─────────────────────────────────────────────────
 
@@ -197,7 +193,7 @@ export function seedAllDemoData(db: Record<string, Record<string, unknown>[]>) {
   db['sprints'] = SPRINTS.map(s => ({
     id: s.id,
     name: s.name,
-    started_at: today(-s.weeksAgo * 7),
+    started_at: s.startedAt,
     ended_at: s.completed ? today(-s.weeksAgo * 7 + 14) : null,
     completed_at: s.completed ? isoTime(-s.weeksAgo * 7 + 14, 18, 0) : null,
     is_active: !s.completed,

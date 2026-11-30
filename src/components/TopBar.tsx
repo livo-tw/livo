@@ -13,7 +13,7 @@ import PendingApprovalList from '@/components/approval/PendingApprovalList';
 import { useActionableApprovalCount } from '@/hooks/useActionableApprovalCount';
 import { supabase } from '@/integrations/supabase/client';
 import { useState, useRef, useEffect, useMemo } from 'react';
-import { getRoleLabel, getRoleColor, type MemberRole } from '@/lib/permissions';
+import { getMemberRoleColor, getMemberRoleLabel } from '@/lib/memberRoleSelection';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useMediaQuery } from '@/hooks/use-media-query';
 import { IS_DEMO_PRO } from '@/lib/demoMode';
@@ -328,12 +328,13 @@ const TopBar = ({ onToggleSidebar, sidebarExpanded = true }: TopBarProps) => {
           {/* Current member selector - only for admin/super_admin, hidden on mobile */}
           {!compactToolbar && canSwitch && hasFeature('proxy-login') && (
             <SearchableSelect
+              aria-label={t('auth.switchIdentity')}
               value={currentMemberId}
               onChange={e => setCurrentMemberId(e.target.value)}
               className="bg-sidebar-accent/60 text-sidebar-foreground text-xs rounded px-2 py-1.5 border-0 outline-none"
             >
               {switchableUsers.map(u => (
-                <option key={u.id} value={u.id}>{u.name}</option>
+                <option key={u.id} value={u.id}>{u.name} · {getMemberRoleLabel(u)}</option>
               ))}
             </SearchableSelect>
           )}
@@ -350,9 +351,9 @@ const TopBar = ({ onToggleSidebar, sidebarExpanded = true }: TopBarProps) => {
               {!compactToolbar && currentMember && (
                 <span
                   className="shrink-0 whitespace-nowrap text-[10px] leading-4 px-1.5 py-0.5 rounded-full font-medium text-white"
-                  style={{ backgroundColor: getRoleColor(currentMember.role as MemberRole) }}
+                  style={{ backgroundColor: getMemberRoleColor(currentMember) }}
                 >
-                  {getRoleLabel(currentMember.role as MemberRole)}
+                  {getMemberRoleLabel(currentMember)}
                 </span>
               )}
             </button>
@@ -361,14 +362,15 @@ const TopBar = ({ onToggleSidebar, sidebarExpanded = true }: TopBarProps) => {
                 {/* Mobile-only: member selector - only for admin/super_admin */}
                 {compactToolbar && canSwitch && hasFeature('proxy-login') && (
                   <div className="px-3 py-2 border-b border-border">
-                    <label className="text-xs text-muted-foreground block mb-1">{t('auth.switchIdentity')}</label>
+                    <label htmlFor="demo-mobile-identity" className="text-xs text-muted-foreground block mb-1">{t('auth.switchIdentity')}</label>
                     <SearchableSelect
+                      id="demo-mobile-identity"
                       value={currentMemberId}
                       onChange={e => { setCurrentMemberId(e.target.value); setShowMenu(false); }}
                       className="w-full bg-muted text-foreground text-xs rounded px-2 py-1.5 border-0 outline-none"
                     >
                       {switchableUsers.map(u => (
-                        <option key={u.id} value={u.id}>{u.name}</option>
+                        <option key={u.id} value={u.id}>{u.name} · {getMemberRoleLabel(u)}</option>
                       ))}
                     </SearchableSelect>
                   </div>

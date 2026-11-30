@@ -3,11 +3,31 @@ import {parseApprovalCommand,canonicalApprovalPayload,approvalSnapshotSteps,canA
 import type {ApprovalRequestState,ApprovalCommandResult,ApprovalStepSnapshot} from '@/lib/approval/core';
 type Row=Record<string,unknown>;
 type Store=Record<string,Row[]>;
+
+export function seedDemoApproval(store: Store, newId: () => string) {
+  const now = new Date().toISOString();
+  const task: Row = {
+    id: 'demo-task-room-reconnect', task_key: 'CARD-201', title: '房間重連功能上線驗收',
+    project_id: 'proj-card', status_id: 's3', priority: 'high', department: 'FE',
+    creator_id: 'm-008', assignee_id: 'm-008', reviewer_id: 'm-001',
+    requires_approval: true, current_approval_id: null, approval_status: null,
+    created_at: now, started_at: now.slice(0, 10), completed_at: null,
+    assignee_revision: 0, reviewer_revision: 0, comment_count: 0, sort_order: 0,
+    sprint_id: store.sprints.find(sprint => sprint.is_active)?.id ?? null,
+  };
+  store.tasks.push(task);
+  mockApprovalCommand(store, 'auth-m-008', {
+    operation: 'submit', commandId: 'demo-room-reconnect-submit', taskId: task.id,
+    expected: {statusId: task.status_id, requiresApproval: true, currentApprovalId: null, approvalStatus: null},
+    toStatusId: 's5', expectedRuleId: null, enableRequirement: false,
+  }, newId);
+}
+
 export function mockApprovalCommand(store:Store,authId:string|undefined,input:unknown,newId:()=>string):ApprovalCommandResult {
   const command=parseApprovalCommand(input), state=structuredClone(store);
   const rows=(name:string)=>state[name] ?? (state[name]=[]);
   const fail=(code:string):never=>{throw new ApprovalCommandError('approval_'+code);};
-  const actor=rows('members').find(row=>row.auth_id===authId && row.is_active!==false);
+  const actor=authId && rows('members').find(row=>row.auth_id===authId && row.is_active!==false);
   if(!actor) return fail('forbidden');
   const prior=rows('approval_commands').find(row=>row.id===command.commandId);
   const fingerprint=canonicalApprovalPayload(command);
