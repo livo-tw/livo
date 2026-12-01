@@ -33,8 +33,9 @@ export function qaSlackClient(env: Env, ws: string) {
     if (!response.ok || !result.ok) {
       // Same server log line as the Docker slack-interact client: the method and
       // Slack's error code, never the token or message content.
-      console.error(`slack_api_error method=${method.replace(/[^\w.]/g, '').slice(0, 60)} error=${slackErrorCode(result.error)}`);
-      throw new Error('qa_slack_unavailable');
+      const code = slackErrorCode(result.error);
+      console.error(`slack_api_error method=${method.replace(/[^\w.]/g, '').slice(0, 60)} error=${code}`);
+      throw Object.assign(new Error('qa_slack_unavailable'), { slackError: code });
     }
     return result;
   };

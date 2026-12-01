@@ -1,5 +1,5 @@
 import { createTaskUnfurlActions } from './task-unfurl-backend.ts';
-import { configuredSlackGroupDmIds } from './slackTaskUnfurl.ts';
+import { createGroupDmUnfurlActions } from './slackTaskUnfurl.ts';
 import { createKnowledgeWorkData } from './knowledge-work-backend.ts';
 import { createWorkData, executeSlackWorkCommand } from './work-backend.ts';
 import { createReleaseData } from './release-backend.ts';
@@ -301,32 +301,14 @@ export function createActions(env: Environment, background: (work: Promise<unkno
     slack, background,
   };
   actions.taskUnfurl = createTaskUnfurlActions(env.get('APP_BASE_URL') || '', actions, memberDb, () => admin.setting('slack_delivery'));
-  const channels = configuredSlackGroupDmIds(
-    env.get('SLACK_MPIM_PREVIEW_CHANNEL_IDS'), env.get('SLACK_MPIM_PREVIEW_CHANNEL_ID'),
-  );
-  if (channels.size > 0) {
-    const readerToken = env.get('SLACK_MPIM_READER_TOKEN')?.trim();
-    const reader = readerToken ? slackClient(env, admin, readerToken) : slack;
-    actions.taskUnfurl.groupDm = channelId => {
-      if (!channels.has(channelId)) return;
-      return {
-        channelId,
-        slack: (method, body) => {
-          if (method === 'auth.test' ||
-            (['conversations.info', 'conversations.members'].includes(method) && body.channel === channelId)) {
-            return reader(method, body);
-          }
-          throw new Error('slack_group_read_forbidden');
-        },
-        actor: async payload => {
-          try { return await resolveActor(payload, false); }
-          catch (error) {
-            if (error instanceof Error && error.name === 'ActionError') return;
-            throw error;
-          }
-        },
-      };
-    };
-  }
+  const readerToken = env.get('SLACK_MPIM_READER_TOKEN')?.trim();
+  const reader = readerToken ? slackClient(env, admin, readerToken) : slack;
+  actions.taskUnfurl.groupDm = channelId => createGroupDmUnfurlActions(channelId, async payload => {
+    try { return await resolveActor(payload, false); }
+    catch (error) {
+      if (error instanceof Error && error.name === 'ActionError') return;
+      throw error;
+    }
+  }, reader);
   return actions;
 }

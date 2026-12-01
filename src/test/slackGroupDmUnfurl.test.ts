@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { configuredSlackGroupDmIds, handleTaskUnfurl } from '@/lib/slackTaskUnfurl';
+import { createGroupDmUnfurlActions, handleTaskUnfurl } from '@/lib/slackTaskUnfurl';
 
 const team = 'TEXAMPLE';
 const channelId = 'CEXAMPLE';
@@ -21,7 +21,8 @@ function fixture() {
   const memberIds = [...users];
   const group = { ...groupChannel };
   const config = { enabled: true, teamId: team, previewMode: 'project_routes' };
-  const slack = vi.fn(async (method: string, _body: Record<string, unknown>) => method === 'auth.test' ? bot : { ok: true });
+  const slack = vi.fn(async (method: string, _body: Record<string, unknown>): Promise<Record<string, unknown>> =>
+    method === 'auth.test' ? bot : { ok: true });
   const groupSlack = vi.fn(async (method: string, _body: Record<string, unknown>) => {
     if (method === 'auth.test') return { ok: true, team_id: team, user_id: users[1] };
     if (method === 'conversations.info') return { ok: true, channel: group };
@@ -36,32 +37,16 @@ function fixture() {
   const bug = { id: 'example-bug', title, projectId: project.id };
   const actions = {
     appUrl: 'https://app.example.com/', config: vi.fn(async () => config), slack,
-    actor: vi.fn(async () => undefined),
+    actor: vi.fn(async (): Promise<Record<string, unknown> | undefined> => undefined),
     card: vi.fn(async (_actor: Record<string, unknown>, _reference: string) =>
       ({ task, project, status: { id: task.status_id, name: 'Outside preview' } })),
     qaCard: vi.fn(async (_actor: Record<string, unknown>, _reference: string) =>
       ({ issue: bug, project, stateLabel: 'Outside preview', assigneeName: 'Outside preview' })),
-    groupDm: vi.fn((requested: string) => requested === channelId
-      ? { channelId, slack: groupSlack, actor: groupActor }
-      : undefined),
+    groupDm: vi.fn((requested: string) => createGroupDmUnfurlActions(requested, groupActor, groupSlack)),
   };
   const writes = () => slack.mock.calls.filter(([method]) => method === 'chat.unfurl');
   return { actions, payload, group, groupSlack, groupActor, memberIds, config, task, writes };
 }
-
-describe('approved Slack group IDs', () => {
-  it('uses the legacy ID only when the explicit list is blank', () => {
-    expect([...configuredSlackGroupDmIds(undefined, ' CLEGACY ')]).toEqual(['CLEGACY']);
-    expect([...configuredSlackGroupDmIds('   ', 'CLEGACY')]).toEqual(['CLEGACY']);
-    expect([...configuredSlackGroupDmIds(' CFIRST, GSECOND, CFIRST ', 'CLEGACY')]).toEqual(['CFIRST', 'GSECOND']);
-  });
-
-  it.each(['CFIRST,*', 'CFIRST,,GSECOND', 'CFIRST,DOTHER', 'CFIRST, gsecond'])(
-    'rejects an invalid plural setting without re-enabling a legacy group (%s)', list => {
-      expect(configuredSlackGroupDmIds(list, 'CLEGACY').size).toBe(0);
-    },
-  );
-});
 
 describe('title-only group direct message previews', () => {
   it('checks every recipient and emits only the escaped linked title for Task and Bug', async () => {
@@ -83,13 +68,9 @@ describe('title-only group direct message previews', () => {
     }]]);
   });
 
-  it('uses only the matching group for both configured conversations', async () => {
+  it('uses only the event group for two eligible conversations without a channel list', async () => {
     const f = fixture();
     const second = 'GSECOND';
-    const allowed = new Set([channelId, second]);
-    f.actions.groupDm.mockImplementation(requested => allowed.has(requested)
-      ? { channelId: requested, slack: f.groupSlack, actor: f.groupActor }
-      : undefined);
     const currentSlack = f.groupSlack.getMockImplementation()!;
     f.groupSlack.mockImplementation(async (method, body) => method === 'conversations.info'
       ? { ok: true, channel: { ...f.group, id: String(body.channel) } }
@@ -106,6 +87,43 @@ describe('title-only group direct message previews', () => {
     expect(f.writes().every(([, body]) => Object.keys(body.unfurls as object).length === 2)).toBe(true);
   });
 
+  it('keeps the ordinary channel preview on its regular path when group previews are available', async () => {
+    const f = fixture();
+    f.config.previewMode = 'internal_channels';
+    f.actions.slack.mockResolvedValue({ ok: true, channel: { ...f.group, is_mpim: false, is_member: true } });
+    f.actions.actor.mockResolvedValue({ id: 'example-member', team, slack_user: users[0] });
+    const queue = vi.fn();
+    await handleTaskUnfurl(f.payload, f.actions, queue);
+    expect(f.groupSlack).not.toHaveBeenCalled();
+    expect(queue).not.toHaveBeenCalled();
+    expect(f.writes()).toHaveLength(1);
+    expect(f.writes()[0][1].unfurls).toMatchObject({
+      [taskUrl]: { fallback: expect.stringContaining('Outside preview') },
+    });
+  });
+
+  it('queues group verification when the bot cannot read a possible MPIM', async () => {
+    const f = fixture();
+    f.config.previewMode = 'internal_channels';
+    f.actions.slack.mockRejectedValueOnce(Object.assign(new Error('Channel unavailable'), { slackError: 'channel_not_found' }));
+    const queued: Promise<unknown>[] = [];
+    await expect(handleTaskUnfurl(f.payload, f.actions, work => { queued.push(work); })).resolves.toEqual({});
+    expect(queued).toHaveLength(1);
+    await Promise.all(queued);
+    expect(f.actions.actor).not.toHaveBeenCalled();
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it('lets transient bot lookup failures reach the ordinary channel retry path', async () => {
+    const f = fixture();
+    f.config.previewMode = 'internal_channels';
+    f.actions.slack.mockRejectedValueOnce(Object.assign(new Error('Slack unavailable'), { slackError: 'timeout' }));
+    const queue = vi.fn();
+    await expect(handleTaskUnfurl(f.payload, f.actions, queue)).rejects.toThrow('Slack unavailable');
+    expect(f.groupSlack).not.toHaveBeenCalled();
+    expect(queue).not.toHaveBeenCalled();
+  });
+
   it('accepts the other MPIM form when optional Slack Connect flags are omitted', async () => {
     const f = fixture();
     Object.assign(f.group, { is_channel: false, is_ext_shared: undefined, is_pending_ext_shared: undefined });
@@ -113,7 +131,7 @@ describe('title-only group direct message previews', () => {
     expect(f.writes()).toHaveLength(1);
   });
 
-  it('rechecks that the event group is still approved before publishing', async () => {
+  it('rechecks that the workspace group reader is still available before publishing', async () => {
     const f = fixture();
     const group = f.actions.groupDm(channelId);
     f.actions.groupDm.mockReturnValueOnce(group).mockReturnValueOnce(undefined);
@@ -126,6 +144,9 @@ describe('title-only group direct message previews', () => {
     const f = fixture();
     f.payload.event.channel = 'COTHER';
     await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.groupSlack).toHaveBeenCalledWith('conversations.info', { channel: 'COTHER', include_num_members: true });
+    expect(f.groupSlack.mock.calls.some(([method]) => method === 'conversations.members')).toBe(false);
+    f.groupSlack.mockClear();
     f.payload.event.channel = channelId;
     f.payload.event.source = 'composer';
     await handleTaskUnfurl(f.payload, f.actions);

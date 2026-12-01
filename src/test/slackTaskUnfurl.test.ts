@@ -61,7 +61,9 @@ describe('private task link unfurls', () => {
   });
   it('does not publish when the verified actor or readable card is missing', async () => {
     const a: TaskUnfurlActions = adapter(); a.actor = async () => undefined;
-    await handleTaskUnfurl(payload(), a); expect(a.slack).not.toHaveBeenCalled();
+    await handleTaskUnfurl(payload(), a);
+    expect(a.slack).toHaveBeenCalledExactlyOnceWith('conversations.info', { channel: 'CEXAMPLE' });
+    expect(a.card).not.toHaveBeenCalled();
     a.actor = adapter().actor; a.card = async () => undefined;
     await handleTaskUnfurl(payload(), a); expect(a.slack).not.toHaveBeenCalledWith('chat.unfurl', expect.anything());
   });

@@ -299,10 +299,9 @@ describe('backend security and effects', () => {
     expect(writes).toHaveLength(1);
     expect(writes[0].body).toMatchObject({ member_id: actor.id, is_verified: true, verified_by: 'email' });
   });
-  const groupEnv = { get: (name: string) => name === 'SLACK_MPIM_PREVIEW_CHANNEL_ID' ? 'CEXAMPLE' : env.get(name) };
   it('does not create a new Slack binding while authorizing a group DM audience', async () => {
     const writes = slackFake({ slackEmail: actor.email, members: [actor] });
-    const group = createActions(groupEnv, () => {}).taskUnfurl?.groupDm?.('CEXAMPLE');
+    const group = createActions(env, () => {}).taskUnfurl?.groupDm?.('CEXAMPLE');
     expect(group).toBeDefined();
     await expect(group!.actor({ user_id: 'UEXAMPLE', team_id: 'TEXAMPLE' })).resolves.toBeUndefined();
     expect(writes).toEqual([]);
@@ -310,7 +309,7 @@ describe('backend security and effects', () => {
   it('limits the optional group OAuth reader to the intended conversation and membership API', async () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => response({ ok: true, members: [] }));
     vi.stubGlobal('fetch', fetchMock);
-    const group = createActions({ get: name => name === 'SLACK_MPIM_READER_TOKEN' ? 'example-reader' : groupEnv.get(name) }, () => {}).taskUnfurl?.groupDm?.('CEXAMPLE');
+    const group = createActions({ get: name => name === 'SLACK_MPIM_READER_TOKEN' ? 'example-reader' : env.get(name) }, () => {}).taskUnfurl?.groupDm?.('CEXAMPLE');
     expect(group?.channelId).toBe('CEXAMPLE');
     expect(() => group!.slack('conversations.history', { channel: 'CEXAMPLE' })).toThrow('slack_group_read_forbidden');
     expect(() => group!.slack('conversations.members', { channel: 'COTHER' })).toThrow('slack_group_read_forbidden');
@@ -320,15 +319,16 @@ describe('backend security and effects', () => {
       method: 'GET', headers: expect.objectContaining({ Authorization: 'Bearer example-reader' }),
     }));
   });
-  it('uses the explicit group list and binds every reader to only its selected Slack conversation', async () => {
+  it('ignores legacy group selection and binds the reader to the event conversation', async () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => response({ ok: true, members: [] }));
     vi.stubGlobal('fetch', fetchMock);
     const actions = createActions({ get: name => ({
-      SLACK_MPIM_PREVIEW_CHANNEL_IDS: 'CFIRST, GSECOND',
+      SLACK_MPIM_PREVIEW_CHANNEL_ID: 'CLEGACY',
+      SLACK_MPIM_PREVIEW_CHANNEL_IDS: 'CFIRST',
       SLACK_MPIM_READER_TOKEN: 'example-reader',
-    } as Record<string, string>)[name] ?? groupEnv.get(name) }, () => {}).taskUnfurl;
-    expect(actions?.groupDm?.('CEXAMPLE')).toBeUndefined();
-    expect(actions?.groupDm?.('CFIRST')?.channelId).toBe('CFIRST');
+    } as Record<string, string>)[name] ?? env.get(name) }, () => {}).taskUnfurl;
+    expect(actions?.groupDm?.('CEXAMPLE')?.channelId).toBe('CEXAMPLE');
+    expect(actions?.groupDm?.('DINDIVIDUAL')).toBeUndefined();
     const group = actions?.groupDm?.('GSECOND');
     expect(group?.channelId).toBe('GSECOND');
     expect(() => group!.slack('conversations.members', { channel: 'CFIRST' })).toThrow('slack_group_read_forbidden');

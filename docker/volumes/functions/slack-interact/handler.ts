@@ -112,13 +112,10 @@ const safeError = (error: unknown) => error instanceof Error && error.name === '
 export async function handleInteraction(p: Row, envelopeId: string, d: Actions): Promise<Row> {
   if (isTaskUnfurlOpenPayload(p)) return {};
   if (isTaskUnfurlPayload(p)) {
-    const group = d.taskUnfurl?.groupDm?.(p.event.channel);
-    if (group && group.channelId === p.event.channel) {
-      // The extra audience checks run after the Socket Mode relay's ACK.
-      d.background(handleTaskUnfurl(p, d.taskUnfurl).catch(() => console.error('slack_group_unfurl_unavailable')));
-      return {};
-    }
-    return handleTaskUnfurl(p, d.taskUnfurl);
+    // Group membership and per-recipient reads run after the Socket Mode relay's ACK.
+    return handleTaskUnfurl(p, d.taskUnfurl, work => {
+      d.background(work.catch(() => console.error('slack_group_unfurl_unavailable')));
+    });
   }
   if (d.qa && isQaSlackPayload(p)) return handleQaSlack(p, envelopeId, d.qa);
   if (d.knowledgeSearch) {

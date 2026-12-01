@@ -142,12 +142,20 @@ function qaAttachment(url: string, card: QaUnfurlCard): Row {
 const SLACK_CONVERSATION_ID = /^[CG][A-Z0-9]+$/;
 const SLACK_USER_ID = /^[UW][A-Z0-9]+$/;
 
-/** An explicit list replaces the legacy single ID, including when the list is invalid. */
-export function configuredSlackGroupDmIds(list?: string, legacy?: string): ReadonlySet<string> {
-  const configured = list?.trim();
-  const fallback = legacy?.trim();
-  const ids = configured ? configured.split(',').map(id => id.trim()) : fallback ? [fallback] : [];
-  return new Set(ids.every(id => SLACK_CONVERSATION_ID.test(id)) ? ids : []);
+export function createGroupDmUnfurlActions(channelId: string, actor: GroupDmUnfurlActions['actor'],
+  reader: GroupDmUnfurlActions['slack']): GroupDmUnfurlActions | undefined {
+  if (!SLACK_CONVERSATION_ID.test(channelId)) return;
+  return {
+    channelId,
+    actor,
+    slack(method, body) {
+      if (method === 'auth.test' ||
+        ((method === 'conversations.info' || method === 'conversations.members') && body.channel === channelId)) {
+        return reader(method, body);
+      }
+      throw new Error('slack_group_read_forbidden');
+    },
+  };
 }
 
 function isInternalGroupDm(channel: Row, team: string): boolean {
@@ -262,10 +270,15 @@ async function handleGroupDmUnfurl(actions: TaskUnfurlActions, group: GroupDmUnf
   return {};
 }
 
-/** Only the actor's readable card and an explicitly approved preview audience
- * may be unfurled. Composer and unconfigured DMs skip. Repeated calls update the same
- * message attachment; they never post a new message or DM. */
-export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions): Promise<Row> {
+function isOrdinarySlackChannel(channel: Row | undefined, id: string): channel is Row {
+  return !!channel && channel.id === id && channel.is_im === false && channel.is_mpim === false &&
+    (channel.is_channel === true || channel.is_group === true);
+}
+
+/** Posted links may be unfurled to a configured channel audience or a group DM
+ * whose current participants can all read the card. */
+export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions,
+  queueGroupPreview?: (work: Promise<Row>) => void): Promise<Row> {
   if (!actions || !isTaskUnfurlPayload(payload)) return {};
   const event = payload.event, team = payload.team_id;
   if ((event.source !== undefined && event.source !== 'conversations_history') || !SLACK_CONVERSATION_ID.test(event.channel || '') ||
@@ -278,17 +291,29 @@ export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions
   const config = await actions.config();
   if (config?.enabled !== true || config.teamId !== team) return {};
   const group = actions.groupDm?.(event.channel);
-  if (group && group.channelId === event.channel) return handleGroupDmUnfurl(actions, group, event, team, links);
-  if (config.previewMode !== 'internal_channels' && !links.some(({ reference }) => {
+  const allowsChannelPreview = config.previewMode === 'internal_channels' || links.some(({ reference }) => {
     const routes = reference.kind === 'qa' ? config.qaRoutes : config.routes;
     return Array.isArray(routes) && routes.some((route: Row) => route?.enabled !== false &&
       route?.channelId === event.channel && (route.projectId || route.lineId));
-  })) return {};
+  });
+  // Slack uses C/G IDs for both kinds. Resolve the ordinary audience first so
+  // eligible channel previews keep their route and delivery behavior.
+  const channel = allowsChannelPreview ? (await actions.slack('conversations.info', { channel: event.channel })
+    .catch((error: unknown): undefined => {
+      const code = error instanceof Error && 'slackError' in error ? error.slackError : undefined;
+      if (!group || (code !== 'channel_not_found' && code !== 'not_in_channel' && code !== 'missing_scope')) throw error;
+      return undefined;
+    }))?.channel : undefined;
+  if (!isOrdinarySlackChannel(channel, event.channel)) {
+    if (!group || group.channelId !== event.channel) return {};
+    const work = handleGroupDmUnfurl(actions, group, event, team, links);
+    if (!queueGroupPreview) return work;
+    queueGroupPreview(work);
+    return {};
+  }
+  if (channel.is_member !== true) return {};
   const actor = await actions.actor({ ...payload, user_id: event.user, team_id: team });
   if (!actor || actor.team !== team || actor.slack_user !== event.user) return {};
-  const channel = (await actions.slack('conversations.info', { channel: event.channel })).channel;
-  if (!channel || channel.id !== event.channel || channel.is_im !== false || channel.is_mpim !== false ||
-    !(channel.is_channel === true || channel.is_group === true) || channel.is_member !== true) return {};
   const cards: Array<{ url: string; kind: RecordReference['kind']; project: Row; attachment: Row }> = [];
   const seen = new Set<string>();
   for (const link of links) {
@@ -319,8 +344,7 @@ export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions
   const needsFreshChannel = cards.some(({ kind, project }) => !audience(freshConfig, project, kind).includes(event.channel));
   const freshChannel = needsFreshChannel
     ? (await actions.slack('conversations.info', { channel: event.channel })).channel : channel;
-  if (!freshChannel || freshChannel.id !== event.channel || freshChannel.is_im !== false || freshChannel.is_mpim !== false ||
-    !(freshChannel.is_channel === true || freshChannel.is_group === true) || freshChannel.is_member !== true) return {};
+  if (!isOrdinarySlackChannel(freshChannel, event.channel) || freshChannel.is_member !== true) return {};
   const unfurls: Row = {};
   for (const { url, kind, project, attachment } of cards) {
     if (!allowedPreview(freshConfig, project, kind, freshChannel, team)) continue;
