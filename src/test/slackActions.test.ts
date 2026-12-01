@@ -299,6 +299,27 @@ describe('backend security and effects', () => {
     expect(writes).toHaveLength(1);
     expect(writes[0].body).toMatchObject({ member_id: actor.id, is_verified: true, verified_by: 'email' });
   });
+  const groupEnv = { get: (name: string) => name === 'SLACK_MPIM_PREVIEW_CHANNEL_ID' ? 'CEXAMPLE' : env.get(name) };
+  it('does not create a new Slack binding while authorizing a group DM audience', async () => {
+    const writes = slackFake({ slackEmail: actor.email, members: [actor] });
+    const group = createActions(groupEnv, () => {}).taskUnfurl?.groupDm;
+    expect(group).toBeDefined();
+    await expect(group!.actor({ user_id: 'UEXAMPLE', team_id: 'TEXAMPLE' })).resolves.toBeUndefined();
+    expect(writes).toEqual([]);
+  });
+  it('limits the optional group OAuth reader to the intended conversation and membership API', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => response({ ok: true, members: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const group = createActions({ get: name => name === 'SLACK_MPIM_READER_TOKEN' ? 'example-reader' : groupEnv.get(name) }, () => {}).taskUnfurl?.groupDm;
+    expect(group?.channelId).toBe('CEXAMPLE');
+    expect(() => group!.slack('conversations.history', { channel: 'CEXAMPLE' })).toThrow('slack_group_read_forbidden');
+    expect(() => group!.slack('conversations.members', { channel: 'COTHER' })).toThrow('slack_group_read_forbidden');
+    await group!.slack('conversations.members', { channel: 'CEXAMPLE' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith('https://slack.com/api/conversations.members?channel=CEXAMPLE', expect.objectContaining({
+      method: 'GET', headers: expect.objectContaining({ Authorization: 'Bearer example-reader' }),
+    }));
+  });
   it('restricts identity assignment to owners, including member-role accounts protected by job-title ACLs', () => {
     const member = { id: 'm1', role: 'member', is_active: true, auth_id: 'a1' };
     const otherAdmin = { id: 'a2', role: 'admin', is_active: true, auth_id: 'a2' };

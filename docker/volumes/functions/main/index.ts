@@ -104,7 +104,8 @@ Deno.serve(async (req: Request) => {
       workerTimeoutMs: serviceName === 'qa' ? 300_000 : serviceName === 'knowledge-import' ? 150_000 : 60_000,
       noModuleCache: false,
       importMapPath: null,
-      envVars: Object.entries(Deno.env.toObject()),
+      envVars: Object.entries(Deno.env.toObject()).filter(([key]) =>
+        serviceName === "slack-interact" || key !== "SLACK_MPIM_READER_TOKEN"),
     });
     return await worker.fetch(req);
   } catch (e) {

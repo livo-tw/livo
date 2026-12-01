@@ -1,0 +1,149 @@
+import { describe, expect, it, vi } from 'vitest';
+import { handleTaskUnfurl } from '@/lib/slackTaskUnfurl';
+
+const team = 'TEXAMPLE';
+const channelId = 'CEXAMPLE';
+const taskUrl = 'https://app.example.com/?task=EX-12';
+const qaUrl = 'https://app.example.com/?qa=example-bug';
+const title = 'A <private> & visible title | example';
+const users = ['USENDER', 'UREADER', 'UOTHER'];
+const bot = { ok: true, team_id: team, bot_id: 'BEXAMPLE', user_id: 'UINSTALLED' };
+const groupChannel = {
+  id: channelId, is_mpim: true, is_private: true, is_channel: false, is_im: false,
+  context_team_id: team, is_archived: false, is_shared: false, is_ext_shared: false, is_pending_ext_shared: false,
+};
+
+function fixture() {
+  const payload = { type: 'event_callback', team_id: team, event: {
+    type: 'link_shared', source: 'conversations_history', channel: channelId, user: users[0],
+    message_ts: '1234567890.123456', links: [{ url: taskUrl }, { url: qaUrl }],
+  } };
+  const memberIds = [...users];
+  const group = { ...groupChannel };
+  const config = { enabled: true, teamId: team, previewMode: 'project_routes' };
+  const slack = vi.fn(async (method: string, _body: Record<string, unknown>) => method === 'auth.test' ? bot : { ok: true });
+  const groupSlack = vi.fn(async (method: string, _body: Record<string, unknown>) => {
+    if (method === 'auth.test') return { ok: true, team_id: team, user_id: users[1] };
+    if (method === 'conversations.info') return { ok: true, channel: group };
+    return { ok: true, members: [...memberIds] };
+  });
+  const groupActor = vi.fn(async (p: Record<string, unknown>) => {
+    const user = String(p.user_id);
+    return { id: 'member-' + user, team, slack_user: user };
+  });
+  const project = { id: 'example-project', name: 'Outside preview', is_archived: false };
+  const task = { id: 'example-task', task_key: 'EX-12', title, project_id: project.id, status_id: 'example-status' };
+  const bug = { id: 'example-bug', title, projectId: project.id };
+  const actions = {
+    appUrl: 'https://app.example.com/', config: vi.fn(async () => config), slack,
+    actor: vi.fn(async () => undefined),
+    card: vi.fn(async (_actor: Record<string, unknown>, _reference: string) =>
+      ({ task, project, status: { id: task.status_id, name: 'Outside preview' } })),
+    qaCard: vi.fn(async (_actor: Record<string, unknown>, _reference: string) =>
+      ({ issue: bug, project, stateLabel: 'Outside preview', assigneeName: 'Outside preview' })),
+    groupDm: { channelId, slack: groupSlack, actor: groupActor },
+  };
+  const writes = () => slack.mock.calls.filter(([method]) => method === 'chat.unfurl');
+  return { actions, payload, group, groupSlack, groupActor, memberIds, config, task, writes };
+}
+
+describe('title-only group direct message previews', () => {
+  it('checks every recipient and emits only the escaped linked title for Task and Bug', async () => {
+    const f = fixture();
+    f.memberIds.push(bot.user_id);
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.actions.actor).not.toHaveBeenCalled();
+    expect(f.groupActor.mock.calls.map(([input]) => input.user_id).sort()).toEqual([...users].sort());
+    expect(f.actions.card.mock.calls.map(([actor, id]) => [actor.slack_user, id])).toEqual([
+      ['USENDER', 'EX-12'], ['UOTHER', 'example-task'], ['UREADER', 'example-task'],
+    ]);
+    expect(f.actions.qaCard).toHaveBeenCalledTimes(3);
+    const safe = 'A &lt;private&gt; &amp; visible title ｜ example';
+    expect(f.writes()).toEqual([['chat.unfurl', { channel: channelId, ts: f.payload.event.message_ts, unfurls:
+      Object.fromEntries([taskUrl, qaUrl].map(url => [url, {
+        fallback: safe,
+        blocks: [{ type: 'section', text: { type: 'mrkdwn', verbatim: true, text: '<' + url + '|' + safe + '>' } }],
+      }])),
+    }]]);
+  });
+
+  it('requires the exact conversation and rejects the Slack composer event', async () => {
+    const f = fixture();
+    f.payload.event.channel = 'COTHER';
+    await handleTaskUnfurl(f.payload, f.actions);
+    f.payload.event.channel = channelId;
+    f.payload.event.source = 'composer';
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.groupSlack).not.toHaveBeenCalled();
+    expect(f.writes()).toEqual([]);
+  });
+
+  it.each([
+    { is_mpim: false }, { is_private: false }, { is_im: true }, { is_channel: true },
+    { context_team_id: 'TOTHER' }, { is_shared: true }, { is_ext_shared: true },
+    { is_pending_ext_shared: true }, { internal_team_ids: ['TOTHER'] },
+  ])('requires verified internal group metadata %j', async patch => {
+    const f = fixture();
+    Object.assign(f.group, patch);
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.groupActor).not.toHaveBeenCalled();
+    expect(f.writes()).toEqual([]);
+  });
+
+  it.each([
+    ['sender absent', ['UREADER', 'UOTHER', 'UEXTRA']],
+    ['reader absent', ['USENDER', 'UOTHER', 'UEXTRA']],
+    ['duplicate', ['USENDER', 'UREADER', 'UREADER']],
+    ['oversized', ['USENDER', 'UREADER', ...Array.from({ length: 8 }, (_, i) => 'UEXTRA' + i)]],
+  ] as const)('rejects an unverifiable roster when %s', async (_case, members) => {
+    const f = fixture();
+    f.memberIds.splice(0, f.memberIds.length, ...members);
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.groupActor).not.toHaveBeenCalled();
+    expect(f.writes()).toEqual([]);
+  });
+
+  it('paginates the full roster and refuses membership change before publication', async () => {
+    const f = fixture();
+    const initial = f.groupSlack.getMockImplementation()!;
+    let reads = 0;
+    f.groupSlack.mockImplementation(async (method, body) => {
+      if (method !== 'conversations.members') return initial(method, body);
+      if (!body.cursor) return { ok: true, members: users.slice(0, 2), response_metadata: { next_cursor: 'page-two' } };
+      return { ok: true, members: [reads++ === 0 ? users[2] : 'UNEW'], response_metadata: { next_cursor: '' } };
+    });
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.groupActor).toHaveBeenCalledTimes(3);
+    expect(reads).toBe(2);
+    expect(f.writes()).toEqual([]);
+  });
+
+  it('does not publish when an audience identity cannot be verified', async () => {
+    const f = fixture();
+    f.groupActor.mockResolvedValueOnce({ id: '', team, slack_user: 'UOTHER' });
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.actions.card).not.toHaveBeenCalled();
+    expect(f.writes()).toEqual([]);
+  });
+
+  it.each(['different-id', 'different-title'] as const)('skips a card when a recipient reads a %s', async difference => {
+    const f = fixture();
+    const original = f.actions.card.getMockImplementation()!;
+    f.actions.card.mockImplementation(async (actor, id) => {
+      const card = await original(actor, id);
+      return actor.slack_user === 'UOTHER'
+        ? { ...card, task: { ...card.task, ...(difference === 'different-id' ? { id: 'another-task' } : { title: 'Changed title' }) } }
+        : card;
+    });
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(Object.keys(f.writes()[0][1].unfurls as object)).toEqual([qaUrl]);
+  });
+
+  it('checks the delivery setting again after all reads', async () => {
+    const f = fixture();
+    f.actions.config.mockResolvedValueOnce(f.config).mockResolvedValueOnce({ ...f.config, enabled: false });
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.actions.config).toHaveBeenCalledTimes(2);
+    expect(f.writes()).toEqual([]);
+  });
+});

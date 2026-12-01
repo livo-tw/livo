@@ -111,7 +111,15 @@ const safeError = (error: unknown) => error instanceof Error && error.name === '
 /** The transport never interprets commands. All ACK response payloads originate here. */
 export async function handleInteraction(p: Row, envelopeId: string, d: Actions): Promise<Row> {
   if (isTaskUnfurlOpenPayload(p)) return {};
-  if (isTaskUnfurlPayload(p)) return handleTaskUnfurl(p, d.taskUnfurl);
+  if (isTaskUnfurlPayload(p)) {
+    const group = d.taskUnfurl?.groupDm;
+    if (group && group.channelId === p.event.channel) {
+      // The extra audience checks run after the Socket Mode relay's ACK.
+      d.background(handleTaskUnfurl(p, d.taskUnfurl).catch(() => console.error('slack_group_unfurl_unavailable')));
+      return {};
+    }
+    return handleTaskUnfurl(p, d.taskUnfurl);
+  }
   if (d.qa && isQaSlackPayload(p)) return handleQaSlack(p, envelopeId, d.qa);
   if (d.knowledgeSearch) {
     const knowledge = await handleKnowledgeSlack(p, d.knowledgeSearch);

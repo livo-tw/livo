@@ -85,14 +85,15 @@ export function slackFailureLog(method: string, code: string, result: Row = {}):
 }
 const slackFailure = (code: string) => Object.assign(new Error('Slack operation failed'), { name: 'SlackApiError', slackError: code });
 /** Slack Web API calls with the bot token from slack_config (or SLACK_BOT_TOKEN). */
-export function slackClient(env: Environment, admin = new Database(env)) {
+export function slackClient(env: Environment, admin = new Database(env), readerToken?: string) {
   let tokenPromise: Promise<string> | undefined;
   const token = () => tokenPromise ??= (async () => {
+    if (readerToken) return readerToken;
     const row = (await admin.rows('slack_config', { select: 'bot_token', id: 'eq.singleton' }))[0];
     return row?.bot_token || env.get('SLACK_BOT_TOKEN') || fail('請管理員先連接 Slack Bot');
   })();
   return async (method: string, body: Row): Promise<Row> => {
-    const read = ['users.info', 'users.list', 'chat.getPermalink', 'conversations.info'].includes(method);
+    const read = ['users.info', 'users.list', 'chat.getPermalink', 'conversations.info', 'conversations.members'].includes(method);
     const authorization = `Bearer ${await token()}`;
     let res: Response, result: Row;
     try {
@@ -127,15 +128,7 @@ export function createActions(env: Environment, background: (work: Promise<unkno
     if (rows.length > 1) fail('找到多張相同卡號的卡片，請從搜尋結果依專案選擇。');
     return rows[0];
   };
-  const actions: Actions = {
-    enabled: async () => enabled(await admin.setting('feature_toggles')),
-    flags: async () => {
-      const value = await admin.setting('feature_toggles');
-      return { approvals: !!value && typeof value === 'object' && value.approvals === true };
-    },
-    heartbeat: async connected => { await admin.write('system_settings', { key: 'slack_socket_status',
-      value: { connected, at: new Date().toISOString() }, updated_at: new Date().toISOString() }, { on_conflict: 'key' }); },
-    actor: async p => {
+  const resolveActor = async (p: Row, allowBinding: boolean) => {
       const user = p.user_id || p.user?.id, team = p.team_id || p.team?.id;
       if (!user || !team) fail(NO_ACCOUNT);
       const auth = await slack('auth.test', {});
@@ -170,14 +163,26 @@ export function createActions(env: Environment, background: (work: Promise<unkno
       if (authUser.deleted_at || (authUser.banned_until && Date.parse(authUser.banned_until) > Date.now())) fail(NO_ACCOUNT);
       // The member unlinked Slack in My settings: do not act for them, and do not bind the account again.
       if ((await admin.rows('slack_link_preferences', { select: 'member_id', member_id: `eq.${member.id}`, linking_disabled: 'eq.true', limit: '1' })).length) fail(SLACK_LINK_DISABLED);
-      if (!binding?.is_verified) binding = (await admin.write('external_account_bindings', { member_id: member.id, platform: 'slack',
-        platform_user_id: user, platform_team_id: team, display_name: info.profile?.display_name || info.real_name || member.name,
-        is_verified: true, verified_by: 'email' }, { on_conflict: 'platform,platform_user_id,platform_team_id' }))[0];
+      if (!binding?.is_verified) {
+        if (!allowBinding) fail(NO_ACCOUNT);
+        binding = (await admin.write('external_account_bindings', { member_id: member.id, platform: 'slack',
+          platform_user_id: user, platform_team_id: team, display_name: info.profile?.display_name || info.real_name || member.name,
+          is_verified: true, verified_by: 'email' }, { on_conflict: 'platform,platform_user_id,platform_team_id' }))[0];
+      }
       if(binding.platform_team_id!==team || binding.platform_user_id!==user) fail(NO_ACCOUNT);
       return { ...member, timezone: info.tz || 'Asia/Taipei', binding_id: binding.id, team, slack_user: user, locale: info.locale || 'zh-TW',
         binding_verified_by: binding.verified_by, binding_verified_by_member_id: binding.verified_by_member_id,
         jwt: await memberJwt(env.get('JWT_SECRET') || '', member, binding, sourceOf(p)) };
+  };
+  const actions: Actions = {
+    enabled: async () => enabled(await admin.setting('feature_toggles')),
+    flags: async () => {
+      const value = await admin.setting('feature_toggles');
+      return { approvals: !!value && typeof value === 'object' && value.approvals === true };
     },
+    heartbeat: async connected => { await admin.write('system_settings', { key: 'slack_socket_status',
+      value: { connected, at: new Date().toISOString() }, updated_at: new Date().toISOString() }, { on_conflict: 'key' }); },
+    actor: p => resolveActor(p, true),
     catalog: async actor => {
       const db = memberDb(actor);
       const [projects, statuses, required] = await Promise.all([
@@ -295,5 +300,27 @@ export function createActions(env: Environment, background: (work: Promise<unkno
     slack, background,
   };
   actions.taskUnfurl = createTaskUnfurlActions(env.get('APP_BASE_URL') || '', actions, memberDb, () => admin.setting('slack_delivery'));
+  const channelId = env.get('SLACK_MPIM_PREVIEW_CHANNEL_ID')?.trim();
+  if (channelId && /^[CG][A-Z0-9]+$/.test(channelId)) {
+    const readerToken = env.get('SLACK_MPIM_READER_TOKEN')?.trim();
+    const reader = readerToken ? slackClient(env, admin, readerToken) : slack;
+    actions.taskUnfurl.groupDm = {
+      channelId,
+      slack: (method, body) => {
+        if (method === 'auth.test' ||
+          (['conversations.info', 'conversations.members'].includes(method) && body.channel === channelId)) {
+          return reader(method, body);
+        }
+        throw new Error('slack_group_read_forbidden');
+      },
+      actor: async payload => {
+        try { return await resolveActor(payload, false); }
+        catch (error) {
+          if (error instanceof Error && error.name === 'ActionError') return;
+          throw error;
+        }
+      },
+    };
+  }
   return actions;
 }

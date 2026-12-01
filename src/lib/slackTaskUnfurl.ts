@@ -8,6 +8,12 @@ export interface QaUnfurlCard {
   assigneeName?: string; qaOwnerName?: string;
   priorityLabel?: string; severityLabel?: string; dueDate?: string | null;
 }
+interface GroupDmUnfurlActions {
+  channelId: string;
+  slack(method: string, body: Row): Promise<Row>;
+  /** Verify an existing Slack identity without binding or mutating the account. */
+  actor(payload: Row): Promise<Row | undefined>;
+}
 export interface TaskUnfurlActions {
   /** A deployment-owned app URL, including /demo on the cloud. Never a request host. */
   appUrl: string;
@@ -16,9 +22,11 @@ export interface TaskUnfurlActions {
   card(actor: Row, task: string): Promise<TaskUnfurlCard | undefined>;
   /** Uses the same actor's canonical QA read; never an administrative issue lookup. */
   qaCard?(actor: Row, issueId: string): Promise<QaUnfurlCard | undefined>;
+  groupDm?: GroupDmUnfurlActions;
   slack(method: string, body: Row): Promise<Row>;
 }
 type RecordReference = { kind: 'task' | 'qa'; id: string };
+type UnfurlLink = { url: string; reference: RecordReference };
 export function isTaskUnfurlPayload(payload: Row): boolean {
   return payload?.type === 'event_callback' && payload.event?.type === 'link_shared';
 }
@@ -131,8 +139,109 @@ function qaAttachment(url: string, card: QaUnfurlCard): Row {
   return previewAttachment(url, 'qa', card.issue.title, fields, qaText(card));
 }
 
+const SLACK_USER_ID = /^[UW][A-Z0-9]+$/;
+const MAX_GROUP_DM_MEMBERS = 9;
+
+async function groupDmMembers(group: GroupDmUnfurlActions, team: string): Promise<string[] | undefined> {
+  const info = await group.slack('conversations.info', { channel: group.channelId, include_num_members: true });
+  const channel = info.channel;
+  if (info.ok !== true || !channel || channel.id !== group.channelId || channel.is_private !== true ||
+    channel.is_mpim !== true || channel.is_im !== false || channel.is_channel !== false ||
+    (channel.internal_team_ids !== undefined && (!Array.isArray(channel.internal_team_ids) ||
+      !channel.internal_team_ids.every((id: unknown) => id === team))) || !isInternalChannel(channel, team)) return;
+
+  const members = new Set<string>(), cursors = new Set<string>();
+  let cursor = '';
+  do {
+    const page = await group.slack('conversations.members', {
+      channel: group.channelId, limit: MAX_GROUP_DM_MEMBERS, ...(cursor ? { cursor } : {}),
+    });
+    if (page.ok !== true || !Array.isArray(page.members) ||
+      (page.response_metadata !== undefined && (!page.response_metadata || typeof page.response_metadata !== 'object' ||
+        Array.isArray(page.response_metadata)))) return;
+    for (const id of page.members) {
+      if (typeof id !== 'string' || !SLACK_USER_ID.test(id) || members.has(id)) return;
+      members.add(id);
+      if (members.size > MAX_GROUP_DM_MEMBERS) return;
+    }
+    const next = page.response_metadata?.next_cursor === undefined ? '' : page.response_metadata.next_cursor;
+    if (typeof next !== 'string' || next.length > 1024 || cursors.has(next)) return;
+    if (next) cursors.add(next);
+    if (cursors.size >= MAX_GROUP_DM_MEMBERS) return;
+    cursor = next;
+  } while (cursor);
+
+  if (members.size < 3 || (channel.num_members != null && channel.num_members !== members.size)) return;
+  return [...members].sort();
+}
+
+async function groupDmTitle(actions: TaskUnfurlActions, actor: Row, reference: RecordReference) {
+  if (reference.kind === 'qa') {
+    const card = await actions.qaCard?.(actor, reference.id);
+    if (!card || card.issue.id !== reference.id || card.issue.projectId !== card.project.id ||
+      card.project.is_archived || typeof card.issue.title !== 'string' || !card.issue.title.trim()) return;
+    return { id: card.issue.id, projectId: card.project.id, title: card.issue.title };
+  }
+  const card = await actions.card(actor, reference.id);
+  if (!card || typeof card.task.id !== 'string' || !card.task.id || !card.task.project_id ||
+    card.task.project_id !== card.project.id || !card.task.status_id ||
+    card.task.status_id !== card.status.id || card.project.is_archived ||
+    typeof card.task.title !== 'string' || !card.task.title.trim()) return;
+  return { id: card.task.id, projectId: card.project.id, title: card.task.title };
+}
+
+async function handleGroupDmUnfurl(actions: TaskUnfurlActions, group: GroupDmUnfurlActions,
+  event: Row, team: string, links: UnfurlLink[]): Promise<Row> {
+  const [reader, bot] = await Promise.all([group.slack('auth.test', {}), actions.slack('auth.test', {})]);
+  if (reader.ok !== true || bot.ok !== true || reader.team_id !== team || bot.team_id !== team ||
+    !SLACK_USER_ID.test(reader.user_id || '') || !SLACK_USER_ID.test(bot.user_id || '') ||
+    !/^B[A-Z0-9]+$/.test(bot.bot_id || '') ||
+    (reader.bot_id !== undefined && (reader.bot_id !== bot.bot_id || reader.user_id !== bot.user_id)) ||
+    event.user === bot.user_id) return {};
+  const members = await groupDmMembers(group, team);
+  if (!members?.includes(event.user) || !members.includes(reader.user_id)) return {};
+
+  const recipients = members.filter(user => user !== bot.user_id);
+  const resolved = await Promise.all(recipients.map(user => group.actor({ user_id: user, team_id: team })));
+  const actors = new Map<string, Row>();
+  const memberIds = new Set<string>();
+  for (const [index, user] of recipients.entries()) {
+    const actor = resolved[index];
+    if (!actor || actor.team !== team || actor.slack_user !== user || typeof actor.id !== 'string' ||
+      !actor.id || memberIds.has(actor.id)) return {};
+    actors.set(user, actor);
+    memberIds.add(actor.id);
+  }
+  const sender = actors.get(event.user);
+  if (!sender) return {};
+  const unfurls: Row = {};
+  const seen = new Set<string>();
+  for (const link of links) {
+    if (seen.has(link.url)) continue;
+    seen.add(link.url);
+    const card = await groupDmTitle(actions, sender, link.reference);
+    if (!card) continue;
+    const subject = { kind: link.reference.kind, id: card.id };
+    const reads = await Promise.all(recipients.filter(user => user !== event.user)
+      .map(user => groupDmTitle(actions, actors.get(user)!, subject)));
+    if (reads.some(read => !read || read.id !== card.id || read.projectId !== card.projectId || read.title !== card.title)) continue;
+    const href = new URL(link.url).toString().replace(/\|/g, '%7C');
+    const title = fitText(mrkdwnLine(card.title, 300).replace(/\|/g, '｜'), 2995 - href.length);
+    unfurls[link.url] = {
+      fallback: title,
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', verbatim: true, text: '<' + href + '|' + title + '>' } }],
+    };
+  }
+  if (!Object.keys(unfurls).length) return {};
+  const [freshConfig, freshMembers] = await Promise.all([actions.config(), groupDmMembers(group, team)]);
+  if (freshConfig?.enabled !== true || freshConfig.teamId !== team || actions.groupDm?.channelId !== event.channel ||
+    !freshMembers || freshMembers.length !== members.length || !freshMembers.every((id, index) => id === members[index])) return {};
+  await actions.slack('chat.unfurl', { channel: event.channel, ts: event.message_ts, unfurls });
+  return {};
+}
+
 /** Only the actor's readable card and an explicitly approved preview audience
- * may be unfurled. Composer and all DMs skip. Repeated calls update the same
+ * may be unfurled. Composer and unconfigured DMs skip. Repeated calls update the same
  * message attachment; they never post a new message or DM. */
 export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions): Promise<Row> {
   if (!actions || !isTaskUnfurlPayload(payload)) return {};
@@ -140,16 +249,19 @@ export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions
   if ((event.source !== undefined && event.source !== 'conversations_history') || !/^[CG][A-Z0-9]+$/.test(event.channel || '') ||
     !/^\d{1,20}\.\d{1,10}$/.test(event.message_ts || '') || !/^T[A-Z0-9]+$/.test(team || '') ||
     !/^[UW][A-Z0-9]+$/.test(event.user || '') || !Array.isArray(event.links)) return {};
-  const links: Array<{ url: string; reference: RecordReference }> = event.links.slice(0, 5).map((link: Row) => ({ url: link?.url, reference: recordFromUnfurlUrl(link?.url, actions.appUrl) }))
-    .filter((link: { url: unknown; reference?: RecordReference }): link is { url: string; reference: RecordReference } =>
+  const links: UnfurlLink[] = event.links.slice(0, 5).map((link: Row) => ({ url: link?.url, reference: recordFromUnfurlUrl(link?.url, actions.appUrl) }))
+    .filter((link: { url: unknown; reference?: RecordReference }): link is UnfurlLink =>
       typeof link.url === 'string' && !!link.reference);
   if (!links.length) return {};
   const config = await actions.config();
-  if (config?.enabled !== true || config.teamId !== team || (config.previewMode !== 'internal_channels' && !links.some(({ reference }) => {
+  if (config?.enabled !== true || config.teamId !== team) return {};
+  const group = actions.groupDm;
+  if (group && group.channelId === event.channel) return handleGroupDmUnfurl(actions, group, event, team, links);
+  if (config.previewMode !== 'internal_channels' && !links.some(({ reference }) => {
     const routes = reference.kind === 'qa' ? config.qaRoutes : config.routes;
     return Array.isArray(routes) && routes.some((route: Row) => route?.enabled !== false &&
       route?.channelId === event.channel && (route.projectId || route.lineId));
-  }))) return {};
+  })) return {};
   const actor = await actions.actor({ ...payload, user_id: event.user, team_id: team });
   if (!actor || actor.team !== team || actor.slack_user !== event.user) return {};
   const channel = (await actions.slack('conversations.info', { channel: event.channel })).channel;
