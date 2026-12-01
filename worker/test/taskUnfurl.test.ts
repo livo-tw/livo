@@ -91,6 +91,25 @@ describe('cloud task preview authority (real SQLite)', () => {
     }
     expect(fetcher.mock.calls.some(([input]) => String(input).includes('chat.'))).toBe(false);
   });
+  it('restricts each approved group reader to the configured LIVO workspace and exact event channel', async () => {
+    const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) =>
+      Response.json({ ok: true, members: [] }));
+    vi.stubGlobal('fetch', fetcher);
+    const settings = { ...env, SLACK_MPIM_PREVIEW_CHANNEL_ID: 'CLEGACY',
+      SLACK_MPIM_PREVIEW_CHANNEL_IDS: 'CFIRST,GSECOND', SLACK_MPIM_PREVIEW_WORKSPACE_ID: 'ws-a' };
+    const current = createCloudTaskUnfurlActions(settings, 'ws-a', context, async () => actor());
+    const foreign = createCloudTaskUnfurlActions(settings, 'ws-b', context, async () => actor());
+    expect(foreign.groupDm).toBeUndefined();
+    expect(current.groupDm?.('CLEGACY')).toBeUndefined();
+    expect(current.groupDm?.('CFIRST')?.channelId).toBe('CFIRST');
+    const group = current.groupDm?.('GSECOND');
+    expect(group?.channelId).toBe('GSECOND');
+    await expect(group!.slack('conversations.members', { channel: 'CFIRST' })).rejects.toThrow('qa_slack_group_read_forbidden');
+    await expect(group!.slack('conversations.history', { channel: 'GSECOND' })).rejects.toThrow('qa_slack_group_read_forbidden');
+    await group!.slack('conversations.members', { channel: 'GSECOND' });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(String(fetcher.mock.calls[0][0])).toContain('channel=GSECOND');
+  });
   it('processes an approved card using the cloud adapter without a QA feature dependency', async () => {
     saveRoute(); const writes: Row[] = [];
     vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {

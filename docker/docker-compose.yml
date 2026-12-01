@@ -478,6 +478,7 @@ services:
       MEMBER_DEFAULT_PASSWORD: ${MEMBER_DEFAULT_PASSWORD:-}
       SLACK_INTERNAL_SECRET: ${SLACK_INTERNAL_SECRET:-}
       SLACK_MPIM_PREVIEW_CHANNEL_ID: ${SLACK_MPIM_PREVIEW_CHANNEL_ID:-}
+      SLACK_MPIM_PREVIEW_CHANNEL_IDS: ${SLACK_MPIM_PREVIEW_CHANNEL_IDS:-}
       SLACK_MPIM_READER_TOKEN: ${SLACK_MPIM_READER_TOKEN:-}
       # Empty unless the optional knowledge-processor below is enabled; the
       # import dialog then reports that the processor is not configured.

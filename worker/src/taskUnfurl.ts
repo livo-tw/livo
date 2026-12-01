@@ -2,7 +2,7 @@ import { appBaseUrl, type AuthCtx, type Ctx, type Env } from './env';
 import { runQuery } from './db';
 import { liveMember } from './liveMember';
 import { qaSlackClient } from './qaSlackSync';
-import type { TaskUnfurlActions } from './slackTaskUnfurl';
+import { configuredSlackGroupDmIds, type TaskUnfurlActions } from './slackTaskUnfurl';
 import type { QaDetail } from './qa/domain';
 import type { QaSlackActions, QaSlackActor } from './qa/slack';
 import { getQaStateLabel, type QaWorkflow } from './qa/workflow';
@@ -11,6 +11,7 @@ import { qaPriorityText, qaSeverityText } from './qa/notificationText';
 type Row = Record<string, any>;
 type TaskUnfurlEnv = Env & {
   SLACK_MPIM_PREVIEW_CHANNEL_ID?: string;
+  SLACK_MPIM_PREVIEW_CHANNEL_IDS?: string;
   SLACK_MPIM_PREVIEW_WORKSPACE_ID?: string;
   /** Optional OAuth user token from a member of the configured group DM. */
   SLACK_MPIM_READER_TOKEN?: string;
@@ -26,30 +27,35 @@ export function createCloudTaskUnfurlActions(env: TaskUnfurlEnv, ws: string, ctx
       throw error;
     }
   };
-  const channelId = env.SLACK_MPIM_PREVIEW_CHANNEL_ID?.trim();
-  const groupDm = channelId && /^[CG][A-Z0-9]+$/.test(channelId) && env.SLACK_MPIM_PREVIEW_WORKSPACE_ID?.trim() === ws ? {
-    channelId,
-    actor,
-    slack: async (method: string, body: Row): Promise<Row> => {
-      const authenticate = method === 'auth.test';
-      if (!authenticate && (body.channel !== channelId || !['conversations.info', 'conversations.members'].includes(method))) {
-        throw new Error('qa_slack_group_read_forbidden');
-      }
-      const readerToken = env.SLACK_MPIM_READER_TOKEN?.trim();
-      if (!readerToken) return slack(method, body);
-      if (!/^(?:xoxe\.)?xoxp-/.test(readerToken)) throw new Error('qa_slack_group_reader_invalid');
-      const query = new URLSearchParams(Object.entries(body).map(([key, value]) => [key, String(value)]));
-      const response = await fetch(`https://slack.com/api/${method}${authenticate ? '' : `?${query}`}`, {
-        method: authenticate ? 'POST' : 'GET',
-        headers: { Authorization: `Bearer ${readerToken}` },
-        redirect: 'error',
-        signal: AbortSignal.timeout(10000),
-      });
-      const result = await response.json().catch(() => ({})) as Row;
-      if (!response.ok || !result.ok || (authenticate && result.bot_id)) throw new Error('qa_slack_group_read_failed');
-      return result;
-    },
-  } : undefined;
+  const channels = configuredSlackGroupDmIds(env.SLACK_MPIM_PREVIEW_CHANNEL_IDS, env.SLACK_MPIM_PREVIEW_CHANNEL_ID);
+  const groupDm: TaskUnfurlActions['groupDm'] = channels.size > 0 && env.SLACK_MPIM_PREVIEW_WORKSPACE_ID?.trim() === ws
+    ? channelId => {
+      if (!channels.has(channelId)) return;
+      return {
+        channelId,
+        actor,
+        slack: async (method: string, body: Row): Promise<Row> => {
+          const authenticate = method === 'auth.test';
+          if (!authenticate && (body.channel !== channelId || !['conversations.info', 'conversations.members'].includes(method))) {
+            throw new Error('qa_slack_group_read_forbidden');
+          }
+          const readerToken = env.SLACK_MPIM_READER_TOKEN?.trim();
+          if (!readerToken) return slack(method, body);
+          if (!/^(?:xoxe\.)?xoxp-/.test(readerToken)) throw new Error('qa_slack_group_reader_invalid');
+          const query = new URLSearchParams(Object.entries(body).map(([key, value]) => [key, String(value)]));
+          const response = await fetch(`https://slack.com/api/${method}${authenticate ? '' : `?${query}`}`, {
+            method: authenticate ? 'POST' : 'GET',
+            headers: { Authorization: `Bearer ${readerToken}` },
+            redirect: 'error',
+            signal: AbortSignal.timeout(10000),
+          });
+          const result = await response.json().catch(() => ({})) as Row;
+          if (!response.ok || !result.ok || (authenticate && result.bot_id)) throw new Error('qa_slack_group_read_failed');
+          return result;
+        },
+      };
+    }
+    : undefined;
   return {
     appUrl: `${appBaseUrl(env).replace(/\/+$/, '')}/demo/`,
     slack,

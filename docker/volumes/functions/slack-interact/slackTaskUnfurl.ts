@@ -22,7 +22,7 @@ export interface TaskUnfurlActions {
   card(actor: Row, task: string): Promise<TaskUnfurlCard | undefined>;
   /** Uses the same actor's canonical QA read; never an administrative issue lookup. */
   qaCard?(actor: Row, issueId: string): Promise<QaUnfurlCard | undefined>;
-  groupDm?: GroupDmUnfurlActions;
+  groupDm?(channelId: string): GroupDmUnfurlActions | undefined;
   slack(method: string, body: Row): Promise<Row>;
 }
 type RecordReference = { kind: 'task' | 'qa'; id: string };
@@ -139,16 +139,38 @@ function qaAttachment(url: string, card: QaUnfurlCard): Row {
   return previewAttachment(url, 'qa', card.issue.title, fields, qaText(card));
 }
 
+const SLACK_CONVERSATION_ID = /^[CG][A-Z0-9]+$/;
 const SLACK_USER_ID = /^[UW][A-Z0-9]+$/;
+
+/** An explicit list replaces the legacy single ID, including when the list is invalid. */
+export function configuredSlackGroupDmIds(list?: string, legacy?: string): ReadonlySet<string> {
+  const configured = list?.trim();
+  const fallback = legacy?.trim();
+  const ids = configured ? configured.split(',').map(id => id.trim()) : fallback ? [fallback] : [];
+  return new Set(ids.every(id => SLACK_CONVERSATION_ID.test(id)) ? ids : []);
+}
+
+function isInternalGroupDm(channel: Row, team: string): boolean {
+  const sameTeamOnly = (value: unknown) => value === undefined ||
+    (Array.isArray(value) && value.every(id => id === team));
+  const emptyIfPresent = (value: unknown) => value === undefined ||
+    (Array.isArray(value) && value.length === 0);
+  // Slack can mark an MPIM as both is_channel and is_mpim. Its MPIM type,
+  // exact workspace and explicit primary sharing status establish the audience.
+  return channel.is_mpim === true && channel.is_private === true && channel.is_im === false &&
+    (channel.is_channel === undefined || typeof channel.is_channel === 'boolean') &&
+    channel.context_team_id === team && channel.is_shared === false && channel.is_archived === false &&
+    [channel.is_ext_shared, channel.is_pending_ext_shared, channel.is_org_shared,
+      channel.is_ext_ws_shared, channel.is_frozen].every(value => value === undefined || value === false) &&
+    [channel.internal_team_ids, channel.shared_team_ids].every(sameTeamOnly) &&
+    [channel.pending_shared, channel.connected_team_ids, channel.pending_connected_team_ids].every(emptyIfPresent);
+}
 const MAX_GROUP_DM_MEMBERS = 9;
 
 async function groupDmMembers(group: GroupDmUnfurlActions, team: string): Promise<string[] | undefined> {
   const info = await group.slack('conversations.info', { channel: group.channelId, include_num_members: true });
   const channel = info.channel;
-  if (info.ok !== true || !channel || channel.id !== group.channelId || channel.is_private !== true ||
-    channel.is_mpim !== true || channel.is_im !== false || channel.is_channel !== false ||
-    (channel.internal_team_ids !== undefined && (!Array.isArray(channel.internal_team_ids) ||
-      !channel.internal_team_ids.every((id: unknown) => id === team))) || !isInternalChannel(channel, team)) return;
+  if (info.ok !== true || !channel || channel.id !== group.channelId || !isInternalGroupDm(channel, team)) return;
 
   const members = new Set<string>(), cursors = new Set<string>();
   let cursor = '';
@@ -234,7 +256,7 @@ async function handleGroupDmUnfurl(actions: TaskUnfurlActions, group: GroupDmUnf
   }
   if (!Object.keys(unfurls).length) return {};
   const [freshConfig, freshMembers] = await Promise.all([actions.config(), groupDmMembers(group, team)]);
-  if (freshConfig?.enabled !== true || freshConfig.teamId !== team || actions.groupDm?.channelId !== event.channel ||
+  if (freshConfig?.enabled !== true || freshConfig.teamId !== team || actions.groupDm?.(event.channel)?.channelId !== event.channel ||
     !freshMembers || freshMembers.length !== members.length || !freshMembers.every((id, index) => id === members[index])) return {};
   await actions.slack('chat.unfurl', { channel: event.channel, ts: event.message_ts, unfurls });
   return {};
@@ -246,7 +268,7 @@ async function handleGroupDmUnfurl(actions: TaskUnfurlActions, group: GroupDmUnf
 export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions): Promise<Row> {
   if (!actions || !isTaskUnfurlPayload(payload)) return {};
   const event = payload.event, team = payload.team_id;
-  if ((event.source !== undefined && event.source !== 'conversations_history') || !/^[CG][A-Z0-9]+$/.test(event.channel || '') ||
+  if ((event.source !== undefined && event.source !== 'conversations_history') || !SLACK_CONVERSATION_ID.test(event.channel || '') ||
     !/^\d{1,20}\.\d{1,10}$/.test(event.message_ts || '') || !/^T[A-Z0-9]+$/.test(team || '') ||
     !/^[UW][A-Z0-9]+$/.test(event.user || '') || !Array.isArray(event.links)) return {};
   const links: UnfurlLink[] = event.links.slice(0, 5).map((link: Row) => ({ url: link?.url, reference: recordFromUnfurlUrl(link?.url, actions.appUrl) }))
@@ -255,7 +277,7 @@ export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions
   if (!links.length) return {};
   const config = await actions.config();
   if (config?.enabled !== true || config.teamId !== team) return {};
-  const group = actions.groupDm;
+  const group = actions.groupDm?.(event.channel);
   if (group && group.channelId === event.channel) return handleGroupDmUnfurl(actions, group, event, team, links);
   if (config.previewMode !== 'internal_channels' && !links.some(({ reference }) => {
     const routes = reference.kind === 'qa' ? config.qaRoutes : config.routes;

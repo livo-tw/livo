@@ -302,7 +302,7 @@ describe('backend security and effects', () => {
   const groupEnv = { get: (name: string) => name === 'SLACK_MPIM_PREVIEW_CHANNEL_ID' ? 'CEXAMPLE' : env.get(name) };
   it('does not create a new Slack binding while authorizing a group DM audience', async () => {
     const writes = slackFake({ slackEmail: actor.email, members: [actor] });
-    const group = createActions(groupEnv, () => {}).taskUnfurl?.groupDm;
+    const group = createActions(groupEnv, () => {}).taskUnfurl?.groupDm?.('CEXAMPLE');
     expect(group).toBeDefined();
     await expect(group!.actor({ user_id: 'UEXAMPLE', team_id: 'TEXAMPLE' })).resolves.toBeUndefined();
     expect(writes).toEqual([]);
@@ -310,7 +310,7 @@ describe('backend security and effects', () => {
   it('limits the optional group OAuth reader to the intended conversation and membership API', async () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => response({ ok: true, members: [] }));
     vi.stubGlobal('fetch', fetchMock);
-    const group = createActions({ get: name => name === 'SLACK_MPIM_READER_TOKEN' ? 'example-reader' : groupEnv.get(name) }, () => {}).taskUnfurl?.groupDm;
+    const group = createActions({ get: name => name === 'SLACK_MPIM_READER_TOKEN' ? 'example-reader' : groupEnv.get(name) }, () => {}).taskUnfurl?.groupDm?.('CEXAMPLE');
     expect(group?.channelId).toBe('CEXAMPLE');
     expect(() => group!.slack('conversations.history', { channel: 'CEXAMPLE' })).toThrow('slack_group_read_forbidden');
     expect(() => group!.slack('conversations.members', { channel: 'COTHER' })).toThrow('slack_group_read_forbidden');
@@ -319,6 +319,23 @@ describe('backend security and effects', () => {
     expect(fetchMock).toHaveBeenCalledWith('https://slack.com/api/conversations.members?channel=CEXAMPLE', expect.objectContaining({
       method: 'GET', headers: expect.objectContaining({ Authorization: 'Bearer example-reader' }),
     }));
+  });
+  it('uses the explicit group list and binds every reader to only its selected Slack conversation', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => response({ ok: true, members: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const actions = createActions({ get: name => ({
+      SLACK_MPIM_PREVIEW_CHANNEL_IDS: 'CFIRST, GSECOND',
+      SLACK_MPIM_READER_TOKEN: 'example-reader',
+    } as Record<string, string>)[name] ?? groupEnv.get(name) }, () => {}).taskUnfurl;
+    expect(actions?.groupDm?.('CEXAMPLE')).toBeUndefined();
+    expect(actions?.groupDm?.('CFIRST')?.channelId).toBe('CFIRST');
+    const group = actions?.groupDm?.('GSECOND');
+    expect(group?.channelId).toBe('GSECOND');
+    expect(() => group!.slack('conversations.members', { channel: 'CFIRST' })).toThrow('slack_group_read_forbidden');
+    await group!.slack('conversations.members', { channel: 'GSECOND' });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      'https://slack.com/api/conversations.members?channel=GSECOND', expect.objectContaining({ method: 'GET' }),
+    );
   });
   it('restricts identity assignment to owners, including member-role accounts protected by job-title ACLs', () => {
     const member = { id: 'm1', role: 'member', is_active: true, auth_id: 'a1' };

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { handleTaskUnfurl } from '@/lib/slackTaskUnfurl';
+import { configuredSlackGroupDmIds, handleTaskUnfurl } from '@/lib/slackTaskUnfurl';
 
 const team = 'TEXAMPLE';
 const channelId = 'CEXAMPLE';
@@ -9,7 +9,7 @@ const title = 'A <private> & visible title | example';
 const users = ['USENDER', 'UREADER', 'UOTHER'];
 const bot = { ok: true, team_id: team, bot_id: 'BEXAMPLE', user_id: 'UINSTALLED' };
 const groupChannel = {
-  id: channelId, is_mpim: true, is_private: true, is_channel: false, is_im: false,
+  id: channelId, is_mpim: true, is_private: true, is_channel: true, is_im: false,
   context_team_id: team, is_archived: false, is_shared: false, is_ext_shared: false, is_pending_ext_shared: false,
 };
 
@@ -41,11 +41,27 @@ function fixture() {
       ({ task, project, status: { id: task.status_id, name: 'Outside preview' } })),
     qaCard: vi.fn(async (_actor: Record<string, unknown>, _reference: string) =>
       ({ issue: bug, project, stateLabel: 'Outside preview', assigneeName: 'Outside preview' })),
-    groupDm: { channelId, slack: groupSlack, actor: groupActor },
+    groupDm: vi.fn((requested: string) => requested === channelId
+      ? { channelId, slack: groupSlack, actor: groupActor }
+      : undefined),
   };
   const writes = () => slack.mock.calls.filter(([method]) => method === 'chat.unfurl');
   return { actions, payload, group, groupSlack, groupActor, memberIds, config, task, writes };
 }
+
+describe('approved Slack group IDs', () => {
+  it('uses the legacy ID only when the explicit list is blank', () => {
+    expect([...configuredSlackGroupDmIds(undefined, ' CLEGACY ')]).toEqual(['CLEGACY']);
+    expect([...configuredSlackGroupDmIds('   ', 'CLEGACY')]).toEqual(['CLEGACY']);
+    expect([...configuredSlackGroupDmIds(' CFIRST, GSECOND, CFIRST ', 'CLEGACY')]).toEqual(['CFIRST', 'GSECOND']);
+  });
+
+  it.each(['CFIRST,*', 'CFIRST,,GSECOND', 'CFIRST,DOTHER', 'CFIRST, gsecond'])(
+    'rejects an invalid plural setting without re-enabling a legacy group (%s)', list => {
+      expect(configuredSlackGroupDmIds(list, 'CLEGACY').size).toBe(0);
+    },
+  );
+});
 
 describe('title-only group direct message previews', () => {
   it('checks every recipient and emits only the escaped linked title for Task and Bug', async () => {
@@ -67,6 +83,45 @@ describe('title-only group direct message previews', () => {
     }]]);
   });
 
+  it('uses only the matching group for both configured conversations', async () => {
+    const f = fixture();
+    const second = 'GSECOND';
+    const allowed = new Set([channelId, second]);
+    f.actions.groupDm.mockImplementation(requested => allowed.has(requested)
+      ? { channelId: requested, slack: f.groupSlack, actor: f.groupActor }
+      : undefined);
+    const currentSlack = f.groupSlack.getMockImplementation()!;
+    f.groupSlack.mockImplementation(async (method, body) => method === 'conversations.info'
+      ? { ok: true, channel: { ...f.group, id: String(body.channel) } }
+      : currentSlack(method, body));
+
+    for (const id of [channelId, second]) {
+      f.payload.event.channel = id;
+      f.groupSlack.mockClear();
+      await handleTaskUnfurl(f.payload, f.actions);
+      expect(f.groupSlack.mock.calls.filter(([method]) => method !== 'auth.test').map(([, body]) => body.channel))
+        .toEqual([id, id, id, id]);
+    }
+    expect(f.writes().map(([, body]) => body.channel)).toEqual([channelId, second]);
+    expect(f.writes().every(([, body]) => Object.keys(body.unfurls as object).length === 2)).toBe(true);
+  });
+
+  it('accepts the other MPIM form when optional Slack Connect flags are omitted', async () => {
+    const f = fixture();
+    Object.assign(f.group, { is_channel: false, is_ext_shared: undefined, is_pending_ext_shared: undefined });
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it('rechecks that the event group is still approved before publishing', async () => {
+    const f = fixture();
+    const group = f.actions.groupDm(channelId);
+    f.actions.groupDm.mockReturnValueOnce(group).mockReturnValueOnce(undefined);
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.actions.card).toHaveBeenCalled();
+    expect(f.writes()).toEqual([]);
+  });
+
   it('requires the exact conversation and rejects the Slack composer event', async () => {
     const f = fixture();
     f.payload.event.channel = 'COTHER';
@@ -79,9 +134,11 @@ describe('title-only group direct message previews', () => {
   });
 
   it.each([
-    { is_mpim: false }, { is_private: false }, { is_im: true }, { is_channel: true },
-    { context_team_id: 'TOTHER' }, { is_shared: true }, { is_ext_shared: true },
-    { is_pending_ext_shared: true }, { internal_team_ids: ['TOTHER'] },
+    { is_mpim: false }, { is_private: false }, { is_im: true }, { is_channel: 'true' },
+    { context_team_id: 'TOTHER' }, { context_team_id: undefined }, { is_shared: true },
+    { is_shared: undefined }, { is_archived: true }, { is_ext_shared: true },
+    { is_pending_ext_shared: true }, { is_pending_ext_shared: null }, { is_org_shared: 'false' },
+    { internal_team_ids: ['TOTHER'] }, { shared_team_ids: null }, { connected_team_ids: ['TOTHER'] },
   ])('requires verified internal group metadata %j', async patch => {
     const f = fixture();
     Object.assign(f.group, patch);
