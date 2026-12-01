@@ -73,9 +73,16 @@ describe('native SQLite atomic approval commands', () => {
         expect(count('approval_command_receipts')).toBe(1);
         expect(count('approval_command_contexts')).toBe(0);
     });
-    it('replays a completed intent exactly once; changed payload or actor cannot reuse its id', async () => {
-        const intent = submit(), one = await executeApprovalCommand(env, actor(), intent), two = await executeApprovalCommand(env, actor(), intent);
-        expect(two).toEqual({ ...one, replayed: true });
+    it('replays current and legacy receipts without rerunning the intent or accepting a different payload or actor', async () => {
+        const intent = submit();
+        const one = await executeApprovalCommand(env, actor(), intent);
+        const receiptType = db.prepare("SELECT json_type(result_json,'$.request') AS type FROM approval_command_receipts WHERE workspace_id='a' AND id=?");
+        expect(receiptType.get(intent.commandId).type).toBe('object');
+        expect(await executeApprovalCommand(env, actor(), intent)).toEqual({ ...one, replayed: true });
+        db.prepare("UPDATE approval_command_receipts SET result_json=json_set(result_json,'$.request',?) WHERE workspace_id='a' AND id=?")
+            .run(JSON.stringify(one.request), intent.commandId);
+        expect(await executeApprovalCommand(env, actor(), intent)).toEqual({ ...one, replayed: true });
+        expect(receiptType.get(intent.commandId).type).toBe('text');
         expect(count('approval_requests')).toBe(1);
         expect(count('notifications')).toBe(1);
         await expect(executeApprovalCommand(env, actor(), { ...intent, enableRequirement: true })).rejects.toMatchObject({ code: 'approval_idempotency_conflict' });

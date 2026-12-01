@@ -227,11 +227,11 @@ BEGIN
   INSERT INTO approval_command_receipts(workspace_id,id,actor_id,task_id,request_id,payload_hash,result_json,created_at)
     SELECT NEW.workspace_id,NEW.id,NEW.actor_id,NEW.task_id,NEW.request_id,NEW.payload_hash,
       json_object('commandId',NEW.id,'replayed',json('false'),'eventId',NEW.event_id,
-        'request',CASE WHEN NEW.request_id IS NULL THEN NULL ELSE (SELECT json_object('id',r.id,'task_id',r.task_id,'rule_id',r.rule_id,
+        'request',json(CASE WHEN NEW.request_id IS NULL THEN NULL ELSE (SELECT json_object('id',r.id,'task_id',r.task_id,'rule_id',r.rule_id,
           'requested_by',r.requested_by,'from_status',r.from_status,'to_status',r.to_status,'current_step',r.current_step,'status',r.status,
           'version',r.version,'steps_snapshot',CASE WHEN r.steps_snapshot IS NULL THEN NULL ELSE json(r.steps_snapshot) END,
           'rule_snapshot',CASE WHEN r.rule_snapshot IS NULL THEN NULL ELSE json(r.rule_snapshot) END,'created_at',r.created_at,'completed_at',r.completed_at)
-          FROM approval_requests r WHERE r.workspace_id=NEW.workspace_id AND r.id=NEW.request_id) END,
+          FROM approval_requests r WHERE r.workspace_id=NEW.workspace_id AND r.id=NEW.request_id) END),
         'task',json_object('id',t.id,'status_id',t.status_id,'requires_approval',json(CASE WHEN t.requires_approval=1 THEN 'true' ELSE 'false' END),
           'approval_status',t.approval_status,'current_approval_id',t.current_approval_id,'started_at',t.started_at,'completed_at',t.completed_at)),NEW.created_at
       FROM tasks t WHERE t.workspace_id=NEW.workspace_id AND t.id=NEW.task_id;

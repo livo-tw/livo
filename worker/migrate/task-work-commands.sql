@@ -172,12 +172,12 @@ CREATE TRIGGER work_command_apply AFTER INSERT ON task_work_contexts BEGIN
    'id',t.id,'task_key',t.task_key,'project_id',t.project_id,'parent_task_id',t.parent_task_id,'title',t.title,'status_id',t.status_id,'priority',t.priority,
    'assignee_id',t.assignee_id,'reviewer_id',t.reviewer_id,'assignee_revision',t.assignee_revision,'reviewer_revision',t.reviewer_revision,
    'assignee_acknowledged_at',t.assignee_acknowledged_at,'reviewer_acknowledged_at',t.reviewer_acknowledged_at),
-  'record',CASE WHEN NEW.operation='create_subtask' THEN (SELECT json_object('id',id,'task_key',task_key,'project_id',project_id,'parent_task_id',parent_task_id,'title',title,'status_id',status_id,'priority',priority,'assignee_id',assignee_id,'reviewer_id',reviewer_id,'due_date',due_date) FROM tasks WHERE workspace_id=NEW.workspace_id AND id=NEW.record_id)
+  'record',json(CASE WHEN NEW.operation='create_subtask' THEN (SELECT json_object('id',id,'task_key',task_key,'project_id',project_id,'parent_task_id',parent_task_id,'title',title,'status_id',status_id,'priority',priority,'assignee_id',assignee_id,'reviewer_id',reviewer_id,'due_date',due_date) FROM tasks WHERE workspace_id=NEW.workspace_id AND id=NEW.record_id)
    WHEN NEW.operation='add_dependency' THEN (SELECT json_object('id',id,'task_id',task_id,'depends_on_task_id',depends_on_task_id,'dependency_type',dependency_type) FROM task_dependencies WHERE workspace_id=NEW.workspace_id AND id=NEW.record_id)
    WHEN NEW.operation IN('add_item','update_item') THEN (SELECT json_object('id',id,'task_id',task_id,'text',text,'is_done',json(CASE WHEN is_done=1 THEN 'true' ELSE 'false' END),'sort_order',sort_order,'version',version)
     FROM (SELECT workspace_id,id,task_id,text,is_done,sort_order,version,'checks' list FROM task_checks UNION ALL SELECT workspace_id,id,task_id,text,is_done,sort_order,version,'todos' list FROM task_todos)
     WHERE workspace_id=NEW.workspace_id AND task_id=NEW.task_id AND list=json_extract(NEW.payload,'$.list') AND id=CASE WHEN NEW.operation='add_item' THEN NEW.record_id ELSE json_extract(NEW.payload,'$.itemId') END)
-   ELSE NULL END,
+   ELSE NULL END),
   'removedId',CASE WHEN NEW.operation='delete_item' THEN json_extract(NEW.payload,'$.itemId') WHEN NEW.operation='remove_dependency' THEN json_extract(NEW.payload,'$.dependencyId') END),NEW.created_at
  FROM tasks t WHERE t.workspace_id=NEW.workspace_id AND t.id=NEW.task_id;
  UPDATE task_work_events SET after_value=(SELECT result_json FROM task_work_receipts WHERE workspace_id=NEW.workspace_id AND id=NEW.id)

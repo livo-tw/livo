@@ -11,6 +11,16 @@ import { withFullTaskRows } from './taskEvents';
 
 type C = Context<AppContext>;
 type Receipt = { actor_id: string; task_id: string; payload_hash: string; result_json: string };
+
+function decodeReceiptResult(resultJson: string): ApprovalCommandResult {
+  // Previously stored receipts may encode the nested object as JSON text.
+  const result = JSON.parse(resultJson) as Omit<ApprovalCommandResult, 'request'> & {
+    request: ApprovalCommandResult['request'] | string;
+  };
+  const request = typeof result.request === 'string' ? JSON.parse(result.request) : result.request;
+  return { ...result, request };
+}
+
 async function visibleTask(env: Env, auth: AuthCtx, taskId: string,allowArchived=false): Promise<void> {
   const row = await env.DB.prepare(`SELECT t.id FROM tasks t JOIN projects p ON p.workspace_id=t.workspace_id AND p.id=t.project_id
     JOIN members m ON m.workspace_id=t.workspace_id AND m.id=? AND m.is_active=1
@@ -24,7 +34,7 @@ async function getReceipt(env: Env, ws: string, id: string): Promise<Receipt | n
 async function replay(env: Env, auth: AuthCtx, prior: Receipt, hash: string,allowArchived=false): Promise<ApprovalCommandResult> {
   await visibleTask(env,auth,prior.task_id,allowArchived);
   if (prior.actor_id!==auth.member.id || prior.payload_hash!==hash) throw new ApprovalCommandError('approval_idempotency_conflict',409);
-  return {...JSON.parse(prior.result_json),replayed:true};
+  return {...decodeReceiptResult(prior.result_json),replayed:true};
 }
 export function approvalError(error: unknown): ApprovalCommandError {
   if (error instanceof ApprovalCommandError) return error;
@@ -63,7 +73,7 @@ export async function executeApprovalCommand(env: Env, auth: AuthCtx, input: unk
   if (!saved) throw new ApprovalCommandError('approval_unavailable',503);
   // Recheck visibility before returning any historic command body.
   await visibleTask(env,auth,taskId,command.operation==='withdraw');
-  return JSON.parse(saved.result_json) as ApprovalCommandResult;
+  return decodeReceiptResult(saved.result_json);
 }
 export async function handleApprovalCommand(c: C): Promise<Response> {
   try {

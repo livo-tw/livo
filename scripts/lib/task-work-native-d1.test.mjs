@@ -79,9 +79,16 @@ describe('TaskWork native SQLite parity',()=>{
   beforeMutation=()=>db.exec(mode==='inactive'?"UPDATE members SET is_active=0 WHERE id='member'":mode==='archived'?"UPDATE projects SET is_archived=1 WHERE id='p'":"UPDATE auth_users SET banned=1 WHERE id='member'");
   await expect(run(add())).rejects.toThrow(/work_(unavailable|forbidden)/);assertAtomic();expect(rows('SELECT * FROM task_checks')).toHaveLength(0);
  });
- it('same command replays once, changed body or actor cannot reuse it',async()=>{
-  const c=add(),first=await run(c),second=await run(c);
-  expect(second).toEqual({...first,replayed:true});expect(rows('SELECT * FROM task_checks')).toHaveLength(1);
+ it('replays current and legacy receipts without rerunning the command or accepting a different body or actor',async()=>{
+  const c=add(),first=await run(c);
+  const receiptType=db.prepare("SELECT json_type(result_json,'$.record') AS type FROM task_work_receipts WHERE workspace_id='a' AND id=?");
+  expect(receiptType.get(c.commandId).type).toBe('object');
+  expect(await run(c)).toEqual({...first,replayed:true});
+  db.prepare("UPDATE task_work_receipts SET result_json=json_set(result_json,'$.record',?) WHERE workspace_id='a' AND id=?")
+   .run(JSON.stringify(first.record),c.commandId);
+  expect(await run(c)).toEqual({...first,replayed:true});
+  expect(receiptType.get(c.commandId).type).toBe('text');
+  expect(rows('SELECT * FROM task_checks')).toHaveLength(1);
   await expect(run({...c,text:'Different'})).rejects.toThrow('work_command_reused');
   await expect(run(c,actor('other'))).rejects.toThrow('work_command_reused');
   expect((await query('tasks','update',{title:'Current title',assignee_id:'other'})).error).toBeFalsy();

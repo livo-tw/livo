@@ -5,17 +5,27 @@ import { commandAuthId, liveMemberSql } from './liveMember';
 import { notifyChanges } from './notify';
 import { qaReadBody } from './qa';
 import { QaError } from './qa/domain';
-import { TASK_WORK_MAX_BODY_BYTES, canonicalTaskWorkPayload, parseTaskWorkCommand, taskWorkError, TaskWorkError, type TaskWorkResult } from './taskWorkCore';
+import { TASK_WORK_MAX_BODY_BYTES, canonicalTaskWorkPayload, parseTaskWorkCommand, taskWorkError, TaskWorkError, type TaskWorkResult, type TaskWorkTask } from './taskWorkCore';
 import type { ChangeEvent } from './protocol';
 import { withFullTaskRows } from './taskEvents';
 
 type Receipt = { actor_id: string; task_id: string; payload_hash: string; command: string; result_json: string };
+
+function decodeReceiptResult(resultJson: string): TaskWorkResult {
+  // Previously stored receipts may encode the nested object as JSON text.
+  const result = JSON.parse(resultJson) as Omit<TaskWorkResult, 'record'> & {
+    record: TaskWorkResult['record'] | string;
+  };
+  const record = typeof result.record === 'string' ? JSON.parse(result.record) : result.record;
+  return { ...result, record };
+}
+
 async function liveTask(env: Env, auth: AuthCtx, taskId: string) {
   const live = liveMemberSql(auth, 'm', { strict: true });
   const found = await env.DB.prepare(`SELECT t.id,t.task_key,t.project_id,t.parent_task_id,t.title,t.status_id,t.priority,t.assignee_id,t.reviewer_id,t.assignee_revision,t.reviewer_revision,t.assignee_acknowledged_at,t.reviewer_acknowledged_at FROM tasks t JOIN projects p ON p.workspace_id=t.workspace_id AND p.id=t.project_id
     JOIN members m ON m.workspace_id=t.workspace_id AND ${live.sql}
     WHERE t.workspace_id=? AND t.id=? AND p.is_archived=0`)
-    .bind(...live.params, auth.member.workspaceId, taskId).first();
+    .bind(...live.params, auth.member.workspaceId, taskId).first<TaskWorkTask>();
   if (!found) throw new TaskWorkError('work_unavailable',404);
   return found;
 }
@@ -30,7 +40,7 @@ export async function executeTaskWorkCommand(env: Env, auth: AuthCtx, input: unk
     const current=await liveTask(env,auth,prior.task_id);
     if (prior.actor_id!==auth.member.id || prior.payload_hash!==hash || prior.command!==canonical || prior.task_id!==command.taskId)
       throw new TaskWorkError('work_command_reused',409);
-    return { ...JSON.parse(prior.result_json), replayed:true, task:current };
+    return { ...decodeReceiptResult(prior.result_json), replayed:true, task:current };
   };
   const prior=await receipt(env,ws,command.commandId);
   if (prior) return replay(prior);
@@ -49,7 +59,7 @@ export async function executeTaskWorkCommand(env: Env, auth: AuthCtx, input: unk
   const saved=await receipt(env,ws,command.commandId);
   if (!saved) throw new TaskWorkError('work_unavailable',503);
   await liveTask(env,auth,command.taskId);
-  return JSON.parse(saved.result_json) as TaskWorkResult;
+  return decodeReceiptResult(saved.result_json);
 }
 /** Generic clients may change assignments, but never forge their receipt fields. */
 export function taskWorkGenericPatch(table: string, value: Record<string,unknown>) {
