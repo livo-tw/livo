@@ -123,6 +123,34 @@ describe('QA D1 transaction invariants (real SQLite triggers)',()=>{
     await executeQaAction(env,bystander,{action:'comment',id:current.id,commandId:'comment-closed',body:'Still happens on Stage'});
     expect(db.prepare("SELECT actor_id,body FROM qa_comments WHERE issue_id=?").get(current.id)).toEqual({actor_id:'bystander',body:'Still happens on Stage'});
   });
+  it('notifies each eligible QA mention once, without notifying self, inactive or inaccessible members',async()=>{
+    const env=environment();
+    const current=await executeQaAction(env,auth,create) as QaIssue;
+    db.exec(`INSERT INTO auth_users(id,email,banned) VALUES
+        ('auth-writer','writer@example.com',0),('auth-mentioned','pick@example.com',0),
+        ('auth-inactive','inactive@example.com',0),('auth-banned','banned@example.com',1);
+      INSERT INTO members(workspace_id,id,name,avatar,role,email,auth_id,is_active) VALUES
+        ('ws-a','writer','Writer','','member','writer@example.com','auth-writer',1),
+        ('ws-a','mentioned','Pick','','member','pick@example.com','auth-mentioned',1),
+        ('ws-a','inactive','Inactive','','member','inactive@example.com','auth-inactive',0),
+        ('ws-a','banned','Banned','','member','banned@example.com','auth-banned',1),
+        ('ws-a','unlinked','Unlinked','','member','unlinked@example.com',NULL,1)`);
+    const writer={...auth,userId:'auth-writer',member:{...auth.member,id:'writer',role:'member'}};
+    const mentioned={...auth,userId:'auth-mentioned',member:{...auth.member,id:'mentioned',role:'member'}};
+    await expect(executeQaAction(env,mentioned,{action:'get',id:current.id})).resolves.toMatchObject({issue:{id:current.id}});
+    const request={action:'comment',id:current.id,commandId:'qa-mention-comment',
+      body:'@A and @Pick, please check again.',mentionIds:['member-a','mentioned','mentioned','writer','inactive','banned','unlinked','member-b','unknown']};
+    const result=await executeQaAction(env,writer,request) as {id:string};
+    await expect(executeQaAction(env,writer,request)).resolves.toEqual(result);
+    const rows=db.prepare("SELECT recipient_id,content FROM notifications WHERE type='qa_update' AND sender_id='writer' ORDER BY recipient_id").all() as {recipient_id:string;content:string}[];
+    expect(rows.map(row=>({to:row.recipient_id,...JSON.parse(row.content)}))).toEqual([
+      {to:'member-a',kind:'qa',issueId:current.id,title:current.title,commentId:result.id,event:'comment',mentioned:true},
+      {to:'mentioned',kind:'qa',issueId:current.id,title:current.title,commentId:result.id,event:'mention',mentioned:true},
+    ]);
+    await expect(executeQaAction(env,writer,{...request,commandId:'qa-invalid-mention',mentionIds:['!invalid']}))
+      .rejects.toMatchObject({code:'qa_invalid_comment_mentions'});
+    expect(db.prepare("SELECT count(*) AS n FROM qa_comments WHERE issue_id=?").get(current.id)?.n).toBe(1);
+  });
   it('keeps manual-state permission, feature, tenant and stale-version failures atomic',async()=>{
     const env=environment(),current=await executeQaAction(env,auth,create) as QaIssue;
     const body={action:'command',id:current.id,commandId:'manual-denied',expectedVersion:current.version,command:{type:'set_state',state:'failed'}};

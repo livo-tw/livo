@@ -124,6 +124,20 @@ describe('QA client capability and isolated demo', () => {
     await createQaClient({ enabled: () => true, context }).list(filters, controller.signal);
     expect(fetchMock).toHaveBeenCalledWith('https://example.test/qa', expect.objectContaining({ signal: controller.signal, body: JSON.stringify({ action: 'list', input: filters }) }));
   });
+  it('sends selected mention IDs with plain comment text and omits the field when empty', async () => {
+    const requests: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      requests.push(JSON.parse(String(init.body)));
+      return Response.json({ id: 'comment1' });
+    }));
+    const client = createQaClient({ enabled: () => true, context });
+    await client.comment('bug1', 'General update', 'old-command', [], []);
+    await client.comment('bug1', 'Ask @Alex', 'mention-command', ['draft1'], ['dev']);
+    expect(requests).toEqual([
+      { action: 'comment', id: 'bug1', commandId: 'old-command', body: 'General update', attachmentIds: [] },
+      { action: 'comment', id: 'bug1', commandId: 'mention-command', body: 'Ask @Alex', attachmentIds: ['draft1'], mentionIds: ['dev'] },
+    ]);
+  });
   it('uploads Docker files using a signed token and completes only after storage succeeds', async () => {
     const actions: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {

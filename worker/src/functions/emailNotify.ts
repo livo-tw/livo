@@ -103,21 +103,28 @@ export async function sendResendEmail(
   cfg: EmailConfig,
   to: string,
   subject: string,
-  html: string
+  html: string,
+  idempotencyKey?: string,
 ): Promise<boolean> {
   try {
     const resp = await fetch(`${RESEND_API}/emails`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json',
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) },
       body: JSON.stringify({ from: cfg.fromAddress, to: [to], subject, html }),
+      ...(idempotencyKey ? { signal: AbortSignal.timeout(8000) } : {}),
     });
     if (!resp.ok) {
-      console.error('[email-notify] Resend failed:', resp.status, await resp.text());
+      if (idempotencyKey) console.error('[email-notify] Resend failed:', resp.status);
+      else console.error('[email-notify] Resend failed:', resp.status, await resp.text());
       return false;
     }
-    return true;
+    if (!idempotencyKey) return true;
+    const payload = await resp.json() as { id?: unknown };
+    return typeof payload.id === 'string' && payload.id.length > 0;
   } catch (err) {
-    console.error('[email-notify] Resend error:', err);
+    if (idempotencyKey) console.error('[email-notify] Resend connection error');
+    else console.error('[email-notify] Resend error:', err);
     return false;
   }
 }

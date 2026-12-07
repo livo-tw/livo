@@ -16,6 +16,7 @@ import { ProjectSelectOptions } from '@/components/project/ProjectOptions';
 import { groupProjectsByLine } from '@/lib/projectGroups';
 import type { ExternalQaProfile, QaProfileUser } from '@/lib/qa/externalProfile';
 import QaWorkspace from './QaWorkspace';
+import ExternalQaNotifications from './ExternalQaNotifications';
 
 function unavailable(): never { throw new Error('external-qa-unavailable'); }
 
@@ -42,6 +43,14 @@ export default function ExternalQaShell({ profile, reload }: { profile: External
     window.history.replaceState({}, '', url.toString());
     setView(next);
     onAccepted?.();
+  };
+  const openIssue = (id: string) => {
+    if (scopeChangeBlocked()) return false;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('qaCreate'); url.searchParams.set('qa', id);
+    window.history.replaceState({}, '', url.toString());
+    window.dispatchEvent(new Event('livo:qa-navigation'));
+    return true;
   };
   const existingSelf = profile.members.find(member => member.id === profile.id);
   const self: QaProfileUser = existingSelf ? { ...existingSelf, isExternal: true } : {
@@ -80,6 +89,8 @@ export default function ExternalQaShell({ profile, reload }: { profile: External
                 <header className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-3">
                   <h1 className="mr-auto text-sm font-semibold">{t('qa.externalWorkspace')}</h1>
                   <QaPersonBadge person={self} />
+                  {profile.qaEnabled && profile.projects.length > 0 && <ExternalQaNotifications
+                    key={JSON.stringify([profile.id, ...profile.projects.map(project => project.id).sort()])} onOpenIssue={openIssue} />}
                   {canReport && <button type="button" className="rounded bg-primary px-3 py-1.5 text-sm text-primary-foreground" onClick={createBug}>
                     {t('qa.report')}
                   </button>}

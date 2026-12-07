@@ -3415,6 +3415,16 @@
   },
   "qa": {
     "externalWorkspace": "External QA",
+    "externalNotice": {
+      "assigned": "You are assigned as the QA owner",
+      "awaiting_verification": "Bug status changed to Awaiting verification",
+      "verified": "Bug marked PASS. Review the verification record.",
+      "ready": "Bug deployed and ready to verify",
+      "handoff_requested": "You have a Bug handoff request",
+      "closed": "Bug closed",
+      "dismissed": "Bug dismissed",
+      "comment": "New comment on this Bug"
+    },
     "externalAllProjects": "All granted projects",
     "externalNoProjects": "You have no QA project access. Ask your workspace administrator to grant access.",
     "externalProfileUnavailable": "Workspace access could not be verified.",
@@ -3594,6 +3604,8 @@
     "noRuns": "No verification recorded yet.",
     "comments": "Discussion",
     "commentBody": "Add a comment",
+    "commentMentionPicker": "Choose a member to mention",
+    "commentMentionLimit": "You can mention up to {{count}} members in each comment.",
     "addComment": "Post comment",
     "noComments": "No comments yet.",
     "attachments": "Evidence files",
@@ -3779,6 +3791,7 @@
       "create": "reported a new bug",
       "created": "reported a new bug",
       "comment": "commented on a bug",
+      "mention": "mentioned you in a bug comment",
       "set_state": "changed a bug's status",
       "triage": "set a bug's owners",
       "submit_fix": "submitted a fix for QA",

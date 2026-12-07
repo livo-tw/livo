@@ -70,10 +70,10 @@ export function deliveryStore(env: Environment): DeliveryStore {
   };
 }
 export async function drainDeliveries(env: Environment, store = deliveryStore(env), fetcher: typeof fetch = fetch) {
-  if ((await store.config())?.enabled !== true) return { enabled: false, processed: 0 };
-  await store.queueWeekly();
+  const enabled = (await store.config())?.enabled === true;
+  if (enabled) await store.queueWeekly();
   const owner = crypto.randomUUID(), until = Date.now() + 35000;
-  const counts: Row = { enabled: true, processed: 0, sent: 0, pending: 0, failed: 0, review: 0, skipped: 0 };
+  const counts: Row = { enabled, processed: 0, sent: 0, pending: 0, failed: 0, review: 0, skipped: 0 };
   for (let i = 0; i < 10 && Date.now() < until; i++) {
     const job: Job | undefined = await store.claim(owner);
     if (!job) break;

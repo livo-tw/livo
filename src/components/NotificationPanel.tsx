@@ -32,7 +32,7 @@ const NOTIFICATION_TYPE_KEYS: Record<string, string> = {
 };
 
 // QA events that have their own sentence (qa.notify.*); others read "updated a bug".
-const QA_NOTIFY_EVENTS = ['create', 'created', 'comment', 'set_state', 'triage', 'submit_fix', 'record_deployment', 'record_verification',
+const QA_NOTIFY_EVENTS = ['create', 'created', 'comment', 'mention', 'set_state', 'triage', 'submit_fix', 'record_deployment', 'record_verification',
   'close', 'reopen', 'hold', 'edit', 'request_handoff', 'accept_handoff', 'resolve_handoff'];
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -88,7 +88,8 @@ const NotificationPanel = () => {
   // What the sender did: the QA event for a bug ("reported a new bug"), otherwise the type.
   const notificationAction = (type: string, content: string) => {
     if (type === 'qa_update') {
-      const event = parseQaNotification(content)?.event ?? '';
+      const qa = parseQaNotification(content);
+      const event = qa?.mentioned === true ? 'mention' : qa?.event ?? '';
       return t(QA_NOTIFY_EVENTS.includes(event) ? `qa.notify.${event}` : 'qa.notify.update');
     }
     return NOTIFICATION_TYPE_KEYS[type] ? t(NOTIFICATION_TYPE_KEYS[type]) : t('notification.types.system');

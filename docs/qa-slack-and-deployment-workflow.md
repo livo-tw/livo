@@ -20,6 +20,33 @@ Bug notifications display the current human-readable state prominently, separate
 
 Closing a processing modal does not cancel an accepted backend operation. Its completion is sent privately to the actor using the source interaction channel, with a direct-message fallback if that private receipt fails. Responsibility notifications retain their own recipient rules: the actor does not receive a second responsibility notice for a change they made themselves.
 
+### Bug discussion and private Slack notifications
+
+In the Discussion composer, typing `@` and selecting a member adds a mention. The comment and the LIVO notification commit together for active internal members who can read the Bug. Slack delivery uses the same saved comment and rechecks eligibility and issue access at send time. A mentioned participant gets one LIVO notification and at most one Slack DM for that comment.
+
+Newly assigned RD and QA owners receive private Slack notifications under the edition's existing task DM settings and identity checks. On self-hosted installations, the existing Slack Actions authorization is also required for the recipient's issue read check. Cloud assignment and workflow notices use the Cloud task DM sender without requiring Slack interactive buttons.
+
+| Bug event | Private Slack recipient |
+| --- | --- |
+| New report or moved back to New | Current QA owner. A Bug without a QA owner uses its project coordinator, or active admins if no coordinator is configured. |
+| Assigned status | Current RD and QA owners. |
+| In progress, reopened for repair, or verification failed | Current RD owner. |
+| Manually moved to Awaiting Verification or Passed | Current QA owner. The notice reports the state change. |
+| First recorded deployment of each required target in the current fix cycle | Current QA owner. |
+| Closed or dismissed | Original reporter. |
+
+Submitting a formal fix creates the verification targets. The actionable verification notice is sent when deployment is recorded. Re-editing deployment evidence, partial PASS, BLOCKED and same-state updates do not send a status notice. If assignment and status both qualify the same recipient in a command, that member receives one private notice. The sender rechecks that the Bug, recipient and relevant responsibility are still current before delivery. Historical events are not replayed.
+
+External QA uses the inbox in the external LIVO header for assignment, verification, handoff and relevant participant notices. The inbox and its unread count check current project grants on every read or update. External recipients do not enter Slack delivery.
+
+### Email fallback for personal Bug notices
+
+LIVO tries Email for an eligible internal recipient when their personal Slack notice is unavailable or definitively fails. LIVO rechecks the recipient's current access and responsibility and honors their Email preference. Slack confirmation completes the notice. An uncertain Slack post is held for review before another outbound message is sent.
+
+Eligible external QA accounts receive an inbox entry and a separate Email delivery request for the same event. The Email contains a short alert and a sign-in link when the installation URL is configured. The recipient opens Bug details and evidence through the authenticated workspace with its current permissions.
+
+A super admin connects Resend under **Service Integrations → Email Notifications** using an API key and a sender address on a verified domain. Self-hosted installations submit Email asynchronously through the built-in PostgreSQL `pg_net` worker. Cloud uses the workspace's Resend configuration or the existing instance transport and bounds immediate delivery retries. The integration's connected status confirms configuration. Delivery to a real mailbox requires an installation test. [Resend sender domains](https://resend.com/docs/dashboard/domains/introduction)
+
 Approvals being disabled hides approval controls and associated help. Personal reminder pause controls are removed. Existing pause preferences and deadline history remain for compatibility and backup, while automatic due reminders follow the current deadline, current responsibility and normal deduplication.
 
 ## Shared deployment queue

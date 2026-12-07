@@ -1,5 +1,5 @@
 import { parseDeploymentEnvironments } from './environments.ts';
-import { applyQaCommand, canQaComment, canQaDelete, createQaIssue, normalizeQaListFilters, qaEventDetail, qaIdSearch, qaNotificationRecipients, QaError, qaCommentAttachmentIds, qaEventAttachmentIds, QA_MAX_FILE_BYTES, QA_STATES,
+import { applyQaCommand, canQaComment, canQaDelete, createQaIssue, normalizeQaListFilters, qaEventDetail, qaIdSearch, qaNotificationRecipients, QaError, qaCommentAttachmentIds, qaCommentMentionIds, qaEventAttachmentIds, QA_MAX_FILE_BYTES, QA_STATES,
   type QaAttachment, type QaCommand, type QaContext, type QaCreateInput, type QaIssue,
   type QaListInput, type QaListResult, type QaPersonProfile } from './domain.ts';
 import { validateQaBackup } from './restore.ts';
@@ -20,6 +20,7 @@ const BUCKET = 'qa-evidence';
 const EXTERNAL_QA_ACTIONS = new Set([
   'versions', 'get_coordination', 'deployment_permission', 'my_coordination', 'members', 'project_people',
   'get_display_settings', 'get_manual_state_visibility', 'get_workflow', 'get_field_configuration',
+  'external_notifications', 'external_notification_read',
   'list', 'get', 'create', 'command', 'comment', 'delete', 'upload_init', 'upload_complete', 'download', 'task_references',
 ]);
 export const QA_BACKUP_TABLES = ['qa_issues', 'qa_commands', 'qa_events', 'qa_comments', 'qa_uploads', 'qa_attachments', 'qa_slack_links','qa_project_coordination','qa_coordination_commands'] as const;
@@ -27,6 +28,7 @@ const MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'vi
 const fail = (code: string, status = 400): never => { throw new QaError(code, status); };
 const object = (v: unknown): Row => v && typeof v === 'object' && !Array.isArray(v) ? v as Row : fail('qa_invalid_request');
 const id = (v: unknown): string => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(v) ? v : fail('qa_invalid_id');
+const notificationId = (v: unknown): string => typeof v === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v) ? v : fail('qa_invalid_id');
 const commandId = (v: unknown): string => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_:-]{7,199}$/.test(v) ? v : fail('qa_invalid_command_id');
 const text = (v: unknown, max: number): string => typeof v === 'string' && v.trim() && v.length <= max && !v.includes('\0') ? v.trim() : fail('qa_invalid_text');
 const now = () => new Date().toISOString();
@@ -42,7 +44,7 @@ function databaseError(body: Row, status: number): never {
   const message = String(body.message || '');
   const fieldCode = message.match(/qa_(?:invalid_(?:field_configuration|custom_fields|custom_field_value)|custom_field_(?:required|unavailable)|field_identity_immutable|forbidden)/)?.[0];
   if (fieldCode) return fail(fieldCode, body.code === '42501' ? 403 : 400);
-  const known = ['qa_invalid_comment_attachments', 'qa_invalid_event_attachments', 'qa_attachment_not_found', 'qa_invalid_display_settings', 'qa_disabled', 'qa_invalid_workflow', 'member_inactive', 'invalid_command', 'command_id_reused', 'issue_exists', 'issue_not_found',
+  const known = ['qa_notification_not_found', 'qa_invalid_comment_attachments', 'qa_invalid_event_attachments', 'qa_attachment_not_found', 'qa_invalid_display_settings', 'qa_disabled', 'qa_invalid_workflow', 'member_inactive', 'invalid_command', 'command_id_reused', 'issue_exists', 'issue_not_found',
     'version_conflict', 'invalid_issue', 'upload_not_found', 'upload_expired', 'upload_incomplete', 'upload_metadata_mismatch', 'qa_upload_unavailable', 'restore_conflict','qa_forbidden','qa_project_unavailable','qa_member_unavailable','qa_version_conflict','qa_command_id_reused','qa_invalid_request',
     'qa_invalid_environment','qa_invalid_date','qa_invalid_priority','qa_task_unavailable','qa_duplicate_unavailable','qa_not_deployed'];
   const code = known.find(code => message.includes(code));
@@ -275,13 +277,14 @@ export function createQaService(env: QaEnvironment, sessionToken: string) {
     return receipt.response;
   }
   async function commit(actor: Row, request: Row, hash: string, data: unknown, kind: string, type: string, sourceIssue?: QaIssue, before?: QaIssue,
-    attachmentIds: string[] = []) {
+    attachmentIds: string[] = [], mentionIds: string[] = []) {
     const issue = sourceIssue || data as QaIssue;
     const recipients = qaNotificationRecipients(issue, type === 'created' ? 'create' : type as QaCommand['type'] | 'comment', actor.id, type === 'created' ? await triagers(issue.projectId) : []);
     const result = await db.rpc('livo_qa_commit', { p_auth_id: actor.authId, p_issue_id: request.id,
       p_command_id: commandId(request.commandId), p_payload_hash: hash, p_expected_version: request.expectedVersion ?? null,
       p_kind: kind, p_data: data, p_event: { slackIdentity:actor.slackIdentity, slackSource:actor.slackSource, id: crypto.randomUUID(), type, detail: qaEventDetail(issue, type, before), recipients,
-        ...(attachmentIds.length ? { attachmentIds } : {}) } });
+        deliveryAppBase: env.get('APP_BASE_URL') || '',
+        ...(attachmentIds.length ? { attachmentIds } : {}), ...(mentionIds.length ? { mentionIds } : {}) } });
     const sync = syncQaSlackIssue(env, kind === 'comment' ? issue : result).catch(() => console.error('QA Slack card refresh failed'));
     const runtime = globalThis as unknown as { EdgeRuntime?: { waitUntil?: (work: Promise<unknown>) => void } };
     if (runtime.EdgeRuntime?.waitUntil) runtime.EdgeRuntime.waitUntil(sync); else await sync;
@@ -296,6 +299,18 @@ export function createQaService(env: QaEnvironment, sessionToken: string) {
     }
     if (actor.external && !EXTERNAL_QA_ACTIONS.has(request.action)) fail('qa_forbidden', 403);
     switch (request.action) {
+      case 'external_notifications':
+      case 'external_notification_read': {
+        if (!actor.external) fail('qa_forbidden', 403);
+        if (request.action === 'external_notifications') {
+          const offset = request.offset ?? 0;
+          if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000) fail('qa_invalid_request');
+          return db.rpc('livo_qa_external_inbox', { p_auth_id: actor.authId, p_action: 'list', p_offset: offset });
+        }
+        return db.rpc('livo_qa_external_inbox', {
+          p_auth_id: actor.authId, p_action: 'read', p_notice_id: notificationId(request.id),
+        });
+      }
       case 'task_references': {
         if (!actor.external) fail('qa_forbidden', 403);
         const requestedIds = request.taskIds;
@@ -510,9 +525,11 @@ export function createQaService(env: QaEnvironment, sessionToken: string) {
         if (request.action === 'comment') {
           if (!canQaComment(issue, { id: actor.id, role: actor.role })) fail('qa_forbidden', 403);
           const attachmentIds = qaCommentAttachmentIds(request.attachmentIds);
+          const mentionIds = qaCommentMentionIds(request.mentionIds);
+          if (mentionIds.length && (typeof request.body !== 'string' || !request.body.trim())) fail('qa_invalid_comment_mentions');
           if (typeof request.body !== 'string' || request.body.length > 20000 || request.body.includes('\0') || (!request.body.trim() && !attachmentIds.length)) fail('qa_invalid_comment');
           const comment = { id: crypto.randomUUID(), issueId: issue.id, actorId: actor.id, body: request.body.trim(), attachmentIds, createdAt: now() };
-          return commit(actor, request, hash, comment, 'comment', 'comment', issue);
+          return commit(actor, request, hash, comment, 'comment', 'comment', issue, undefined, [], mentionIds);
         }
         if (!Number.isInteger(request.expectedVersion) || request.expectedVersion < 1) fail('qa_invalid_version');
         if (issue.version !== request.expectedVersion) fail('qa_version_conflict', 409);

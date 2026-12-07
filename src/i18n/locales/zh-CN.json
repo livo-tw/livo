@@ -3415,6 +3415,16 @@
   },
   "qa": {
     "externalWorkspace": "外部 QA",
+    "externalNotice": {
+      "assigned": "你已被指派为 QA 负责人",
+      "awaiting_verification": "Bug 状态已变为待验证",
+      "verified": "Bug 已标记为 PASS，请确认验证记录",
+      "ready": "Bug 已部署，可以验证",
+      "handoff_requested": "有人请你接手这张 Bug",
+      "closed": "Bug 已结案",
+      "dismissed": "Bug 已标记不处理",
+      "comment": "这张 Bug 有新留言"
+    },
     "externalAllProjects": "所有已授权项目",
     "externalNoProjects": "你目前没有 QA 项目访问权限。请联系工作区管理员授权。",
     "externalProfileUnavailable": "目前无法确认工作区访问权限。",
@@ -3594,6 +3604,8 @@
     "noRuns": "尚无验证记录。",
     "comments": "讨论",
     "commentBody": "新增留言",
+    "commentMentionPicker": "选择要提及的成员",
+    "commentMentionLimit": "每条留言最多提及 {{count}} 位成员。",
     "addComment": "发送留言",
     "noComments": "尚无留言。",
     "attachments": "证据附件",
@@ -3781,6 +3793,7 @@
       "create": "报告了新 Bug",
       "created": "报告了新 Bug",
       "comment": "在 Bug 留言",
+      "mention": "在 Bug 评论中提及你",
       "set_state": "变更了 Bug 状态",
       "triage": "设置了 Bug 负责人",
       "submit_fix": "提交了修复，请 QA 验证",

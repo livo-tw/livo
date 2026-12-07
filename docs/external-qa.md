@@ -56,3 +56,28 @@ records the signed-in eligible QA owner, not a client-supplied tester identity.
 Deploy the new frontend and 20261116_external_qa_assignment_directory.sql together;
 regress new cross-project internal assignment, unauthorized/revoked grants,
 inactive candidates, external/internal separation and minimal directory fields.
+
+## In-app notices
+
+External QA opens the inbox in the QA workspace. The current owner can receive
+a notice for assignment, manual verification states and the first recorded
+deployment to each required environment in the current fix cycle. A formal
+handoff notifies its target. Closure or dismissal notifies the original
+reporter. Participants can also receive ordinary comment notices. Each committed
+event produces at most one entry per eligible account.
+
+The service checks the active account and its current project grant when it
+creates, displays or marks a notice read. The inbox shows the authorized
+issue's current title and a short event label. When an issue moves to another
+project or a grant is revoked, the prior entries are hidden. Deleting an issue
+or an external account removes its inbox entries with the associated data.
+
+The service also queues an Email alert for each eligible inbox event. Before
+dispatch, it resolves the current confirmed GoTrue address from the account
+binding and rechecks the active account and project grant. The alert uses the
+instance's Resend connection and includes a sign-in link when the instance
+URL is configured. [Email setup and delivery rules](./qa-slack-and-deployment-workflow.md#email-fallback-for-personal-bug-notices)
+
+A full PostgreSQL backup preserves the inbox and read times. The browser QA
+JSON export covers the issue data and evidence in its existing manifest. The
+external inbox is service-managed operational data and uses its own table.

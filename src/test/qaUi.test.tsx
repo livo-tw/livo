@@ -3,6 +3,7 @@ import type { QaState } from '@/lib/qa/domain';
 import type { QaManualStateVisibility } from '@/lib/qa/manualStateVisibility';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+const commentPeople = vi.hoisted(() => ({ members: [] as import('@/types').User[] }));
 const mocks = vi.hoisted(() => ({ enabled: false, ready: true, role: 'admin', list: vi.fn(), get: vi.fn(), versions: vi.fn(), getWorkflow: vi.fn(), getDisplaySettings: async (): Promise<QaDisplaySettings> => ({ version: 1, showSeverity: true, hiddenPriorityChoices: [], hiddenBoardStates: [] }), getManualStateVisibility: async (): Promise<QaManualStateVisibility> => ({ version: 1, hiddenStates: [] as QaState[] }), getFieldConfiguration: vi.fn(), saveWorkflow: vi.fn(), command: vi.fn(), comment: vi.fn(), useQa: vi.fn(), selected: vi.fn() }));
 // Keep initialization exports available when an import graph loads the real i18n singleton.
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -15,7 +16,7 @@ vi.mock('@/context/AuthContext', async importOriginal => ({
   ...await importOriginal<typeof import('@/context/AuthContext')>(),
   useAuthContext: () => ({ currentMemberId: 'admin' }),
 }));
-vi.mock('@/context/MemberContext', () => ({ useMemberContext: () => ({ users: [{ id: 'admin', name: 'Admin', role: 'admin', isActive: true, jobTitle: '' }] }) }));
+vi.mock('@/context/MemberContext', () => ({ useMemberContext: () => ({ users: [{ id: 'admin', name: 'Admin', role: 'admin', isActive: true, jobTitle: '' }, ...commentPeople.members] }) }));
 vi.mock('@/context/ProjectContext', () => ({ useProjectContext: () => ({ allProjects: [{ id: 'p1', name: 'Project', isArchived: false }], productLines: [] as import('@/types').ProductLine[], selectedProjectId: null as string | null, setSelectedProjectId: vi.fn() }) }));
 vi.mock('@/context/TaskContext', () => ({ useTaskContext: () => ({ allTasks: [] as import('@/types').Task[] }) }));
 vi.mock('@/hooks/useQa', () => {
@@ -33,7 +34,7 @@ import type { QaClient } from '@/lib/qa/client';
 const issue = createQaIssue({ projectId: 'p1', title: 'Protected bug detail', actual: 'Broken', observedEnvironment: 'Stage' }, 'bug1', { actor: { id: 'admin', role: 'admin' }, workspaceId: 'default', now: '2026-10-02T00:00:00Z', newId: () => crypto.randomUUID(), memberIds: new Set(['admin']), projectIds: new Set(['p1']), taskIds: new Set() });
 const detail: QaDetail = { issue, comments: [], events: [], attachments: [] };
 beforeEach(() => { vi.clearAllMocks(); mocks.getFieldConfiguration.mockResolvedValue({ version: 1, fields: [] }); mocks.enabled = false; mocks.ready = true; mocks.role = 'admin'; window.history.replaceState({}, '', '/'); mocks.list.mockImplementation(async filters => ({ issues: (!filters.states && !filters.state) || filters.state === 'new' || filters.states?.includes('new') ? [issue] : [], total: (!filters.states && !filters.state) || filters.state === 'new' || filters.states?.includes('new') ? 1 : 0, hasMore: false })); mocks.get.mockResolvedValue(detail); mocks.getWorkflow.mockResolvedValue(structuredClone(DEFAULT_QA_WORKFLOW)); mocks.saveWorkflow.mockImplementation(async value => value); });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); commentPeople.members = []; });
 beforeEach(() => { mocks.versions.mockResolvedValue([]); });
 describe('QA feature gate and conflict recovery', () => {
   it('shares project build suggestions across repair targets and keeps component optional', async () => {
@@ -165,6 +166,55 @@ describe('QA feature gate and conflict recovery', () => {
     fireEvent.change(screen.getByLabelText('qa.attach'), { target: { files: [new File(['video'], 'proof.mp4', { type: 'video/mp4' })] } });
     const signal = (upload.mock.calls[0] as unknown as [string, File, unknown, AbortSignal])[3];
     expect(signal.aborted).toBe(false); view.unmount(); expect(signal.aborted).toBe(true);
+  });
+});
+
+describe('QA comment mentions', () => {
+  it('offers active members in team order and retains the selected identity through edits and retry', async () => {
+    const person = { name: 'Alex', avatar: 'A', role: 'member' as const, isActive: true, jobTitle: '', color: '' };
+    commentPeople.members = [
+      { ...person, id: 'alex-last', email: 'alex-last@example.com', sortOrder: 30 },
+      { ...person, id: 'alex-first', email: 'alex-first@example.com', sortOrder: 20 },
+      { ...person, id: 'alex-inactive', email: 'alex-inactive@example.com', sortOrder: 1, isActive: false },
+    ];
+    const comment = vi.fn().mockRejectedValueOnce(new Error('response lost')).mockResolvedValue({ id: 'stored-comment' });
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const client = { ...mocks, comment } as unknown as QaClient;
+    render(<QaIssueDetail detail={detail} client={client} actor={{ id: 'admin', role: 'admin' }} onRefresh={refresh} onBack={vi.fn()} />);
+    const field = screen.getByLabelText(/qa.commentBody/) as HTMLTextAreaElement;
+
+    fireEvent.change(field, { target: { value: '@al', selectionStart: 3, selectionEnd: 3 } });
+    const people = within(screen.getByRole('listbox', { name: 'qa.commentMentionPicker' })).getAllByRole('option');
+    expect(people).toHaveLength(2);
+    expect(people[0]).toHaveTextContent('alex-first');
+    expect(people[1]).toHaveTextContent('alex-last');
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(field.value).toBe('@Alex ');
+    fireEvent.change(field, { target: { value: '@Alex to review', selectionStart: 15, selectionEnd: 15 } });
+    expect(screen.queryByRole('listbox', { name: 'qa.commentMentionPicker' })).toBeNull();
+    fireEvent.change(field, { target: { value: 'Ask @Alex to review', selectionStart: 4, selectionEnd: 4 } });
+    fireEvent.click(screen.getByRole('button', { name: 'qa.addComment' }));
+
+    const retry = await screen.findByRole('button', { name: 'qa.retryCommand' });
+    expect(comment).toHaveBeenCalledWith(issue.id, 'Ask @Alex to review', expect.any(String), [], ['alex-last']);
+    fireEvent.click(retry);
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(comment.mock.calls[1]).toEqual(comment.mock.calls[0]);
+  });
+
+  it('drops the picked ID when the tag is removed before send', async () => {
+    commentPeople.members = [{ id: 'member-b', name: 'Blair', email: 'blair@example.com', role: 'member', isActive: true, jobTitle: '', avatar: 'B', color: '', sortOrder: 1 }];
+    const comment = vi.fn().mockResolvedValue({ id: 'stored-comment' });
+    const client = { ...mocks, comment } as unknown as QaClient;
+    render(<QaIssueDetail detail={detail} client={client} actor={{ id: 'admin', role: 'admin' }} onRefresh={vi.fn()} onBack={vi.fn()} />);
+    const field = screen.getByLabelText(/qa.commentBody/) as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
+    fireEvent.click(screen.getByRole('option', { name: /Blair/ }));
+    expect(field.value).toBe('@Blair ');
+    fireEvent.change(field, { target: { value: 'Update', selectionStart: 6, selectionEnd: 6 } });
+    fireEvent.click(screen.getByRole('button', { name: 'qa.addComment' }));
+    await waitFor(() => expect(comment).toHaveBeenCalledWith(issue.id, 'Update', expect.any(String), [], undefined));
   });
 });
 

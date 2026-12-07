@@ -1,4 +1,4 @@
-import { isQaTerminal, qaNotificationRecipients, type QaCommand, type QaIssue } from '../qa/domain.ts';
+import { isQaTerminal, latestQaRun, qaNotificationRecipients, type QaCommand, type QaIssue } from '../qa/domain.ts';
 import { qaSlackCard, qaSlackTargetSummary } from '../qa/slack.ts';
 import { qaSlackCurrentState } from '../qa/slackWorkspace.ts';
 import { parseQaWorkflow } from '../qa/workflow.ts';
@@ -11,23 +11,50 @@ export interface QaDeliveryStore extends Pick<DeliveryStore, 'config' | 'token' 
   enabled(): Promise<boolean>;
   state(issueId: string, eventType?: string, eventDetail?: unknown, actorId?: string): Promise<QaDeliveryState | undefined>;
   canRead(memberId: string, teamId: string, issueId: string): Promise<boolean>;
+  mentionStillValid(job: Job): Promise<boolean>;
+  finishWithEmailFallback(job: Job, owner: string, appBase: string, result: Row): Promise<boolean>;
   thread(issueId: string, teamId: string, channelId: string): Promise<string | undefined>;
   workflow(): Promise<Row | undefined>;
 }
+function qaRecordAvailable(state: QaDeliveryState | undefined, job: Job): state is QaDeliveryState {
+  return !!state && !state.project.is_archived && job.task_id === 'qa:' + state.issue.id && job.payload.issueId === state.issue.id;
+}
 export function qaRouteAllowed(config: Row | undefined, state: QaDeliveryState | undefined, job: Job): boolean {
-  if (!state || state.project.is_archived || config?.enabled !== true || config.teamId !== job.team_id ||
-      job.task_id !== `qa:${state.issue.id}` || job.payload.issueId !== state.issue.id) return false;
+  if (!qaRecordAvailable(state, job) || config?.enabled !== true || config.teamId !== job.team_id) return false;
   if (job.target_type === 'member') return memberAllowed(config, job.target_id);
-  return job.target_id !== job.payload.sourceChannelId && matchingChannels({ ...config, routes: config.qaRoutes }, state.project).includes(job.target_id);
+  return job.payload.eventType !== 'mention' && job.target_id !== job.payload.sourceChannelId && matchingChannels({ ...config, routes: config.qaRoutes }, state.project).includes(job.target_id);
+}
+function pendingDeploymentTargets(issue: QaIssue, payload: Row) {
+  if (issue.fixCycle !== payload.fixCycle || !['verification', 'verified'].includes(issue.state) ||
+      !Array.isArray(payload.deployedTargetIds)) return [];
+  return issue.targets.filter(target => payload.deployedTargetIds.includes(target.id) && target.required &&
+    target.deployedAt && latestQaRun(issue, target.id)?.result !== 'pass');
 }
 export function qaRecipientResponsible(state: QaDeliveryState, job: Job): boolean {
-  const type = job.payload.eventType === 'created' ? 'create' : job.payload.eventType;
-  if (type === 'create' && state.issue.state !== 'new') return false;
+  const { issue, triagers } = state, { payload, target_id: recipient } = job;
+  if (recipient === payload.actorId) return false;
+  if (Array.isArray(payload.responsibilityRules)) {
+    return payload.responsibilityRules.some((rule: Row) => {
+      const owner = rule.role === 'triager' ? !issue.qaOwnerId && triagers.includes(recipient)
+        : ['assigneeId', 'qaOwnerId', 'reporterId'].includes(rule.role) && issue[rule.role as 'assigneeId' | 'qaOwnerId' | 'reporterId'] === recipient;
+      return owner && (rule.reason === 'assignment' || (rule.reason === 'state' && issue.state === payload.state) ||
+        (rule.reason === 'deployment' && pendingDeploymentTargets(issue, payload).length > 0));
+    });
+  }
+  const type = payload.eventType === 'created' ? 'create' : payload.eventType;
+  const intake = type === 'create' && issue.state !== 'new' ? [] : triagers;
   const known = ['create', 'comment', 'triage', 'edit', 'update_fields', 'set_state', 'request_handoff', 'accept_handoff', 'resolve_handoff',
     'start_fix', 'link_tasks', 'record_deployment', 'submit_fix', 'record_verification', 'close', 'reopen', 'hold'];
-  return known.includes(type) && qaNotificationRecipients(state.issue, type as QaCommand['type'] | 'create' | 'comment', job.payload.actorId, state.triagers).includes(job.target_id);
+  return known.includes(type) && qaNotificationRecipients(issue, type as QaCommand['type'] | 'create' | 'comment', payload.actorId, intake).includes(recipient);
 }
-const events: Record<string, string> = { create: '新增 Bug', created: '新增 Bug', comment: '新增留言', triage: '指派責任人', edit: '更新 Bug', update_fields:'更新 Bug 欄位', set_state: '狀態變更',
+function qaRecipientAllowed(state: QaDeliveryState, job: Job, store: QaDeliveryStore): boolean | Promise<boolean> {
+  if (job.payload.eventType === 'mention') {
+    return job.target_id !== job.payload.actorId && store.mentionStillValid(job);
+  }
+  return qaRecipientResponsible(state, job);
+}
+
+const events: Record<string, string> = { create: '新增 Bug', created: '新增 Bug', comment: '新增留言', mention: '有人在 Bug 留言提及你', triage: '指派責任人', edit: '更新 Bug', update_fields:'更新 Bug 欄位', set_state: '狀態變更',
   submit_fix: '回報修復', record_deployment: '部署紀錄', record_verification: '驗證紀錄', close: '結案', reopen: '重新開啟',
   hold: '記錄卡關', start_fix: '開始修復', link_tasks: '連結任務', request_handoff: '建立交接', accept_handoff: '接收交接', resolve_handoff: '解除交接' };
 export function qaNotificationMessage(state: QaDeliveryState, job: Job, appBase: string, workflow?: Row): Row {
@@ -37,7 +64,10 @@ export function qaNotificationMessage(state: QaDeliveryState, job: Job, appBase:
     return typeof label === 'string' && label.trim() && label !== id ? label : undefined;
   };
   const name = (id: string | null) => String(id ? memberName(id) || '未知成員' : '未指定').slice(0, 50);
-  const title = `${job.target_type === 'member' ? '[個人通知] ' : ''}${events[job.payload.eventType] || 'Bug 更新'}`;
+  const deployed = job.target_type === 'member' && job.payload.eventType === 'record_deployment'
+    ? pendingDeploymentTargets(issue, job.payload) : [];
+  const eventTitle = deployed.length ? '必要環境已部署，請驗證' : events[job.payload.eventType] || 'Bug 更新';
+  const title = `${job.target_type === 'member' ? '[個人通知] ' : ''}${eventTitle}`;
   const display = state.displaySettings || defaultQaDisplaySettings();
   const flow = parseQaWorkflow(workflow), currentState = qaSlackCurrentState(issue.state, flow);
   const summary = `*${escapeSlack(currentState)}*\n*通知原因：${title}*\n<${url}|Bug - ${escapeSlack(issue.title.slice(0, 120))}>\n` +
@@ -53,16 +83,18 @@ export function qaNotificationMessage(state: QaDeliveryState, job: Job, appBase:
     const raw = String(value ?? '').trim();
     return escapeSlack(raw.length > limit ? raw.slice(0, limit) + '…' : raw).slice(0, 2800);
   };
-  const detailSections: string[] = report ? [
+  const detailSections: string[] = deployed.length ? deployed.map(target =>
+    `環境：${bounded(target.environment, 120)}｜版本：${bounded(target.build, 200) || '未填寫'}`) : report ? [
     `*回報內容（目前卡片）*\n環境：${bounded(issue.observedEnvironment, 120) || '未設定'}｜發現版本：${bounded(issue.observedVersion, 200) || '未填寫'}`,
     ...([['實際結果', issue.actual], ['預期結果', issue.expected], ['重現步驟／備註', issue.steps]] as const)
       .filter(([, value]) => typeof value === 'string' && value.trim())
       .map(([label, value]) => `*${label}*\n${bounded(value)}`),
   ] : (() => {
-    const readable = qaNotificationDetailText(job.payload.eventType, job.payload.detail, { memberName, fixSnapshot: issue, verificationSnapshot: issue, showSeverity: display.showSeverity,
+    const detailEvent = job.payload.eventType === 'mention' ? 'comment' : job.payload.eventType;
+    const readable = qaNotificationDetailText(detailEvent, job.payload.detail, { memberName, fixSnapshot: issue, verificationSnapshot: issue, showSeverity: display.showSeverity,
       stateName: id => Object.prototype.hasOwnProperty.call(flow.labels, id) ? flow.labels[id as keyof typeof flow.labels] || undefined : undefined,
       projectName: id => state.projectNames && Object.prototype.hasOwnProperty.call(state.projectNames, id) ? state.projectNames[id] : state.project.id === id ? state.project.name : undefined,
-    }) ?? (['comment', 'hold', 'reopen'].includes(job.payload.eventType) && typeof job.payload.detail === 'string' ? job.payload.detail : plainText(job.payload.detail));
+    }) ?? (['comment', 'hold', 'reopen'].includes(detailEvent) && typeof job.payload.detail === 'string' ? job.payload.detail : plainText(job.payload.detail));
     const detail = bounded(readable, 1500);
     return detail ? [detail] : [];
   })();
@@ -79,7 +111,7 @@ export async function deliverQaJob(job: Job, owner: string, store: QaDeliverySto
   try {
     let state = await store.state(job.payload.issueId, job.payload.eventType, job.payload.detail, job.payload.actorId);
     if (!await store.enabled() || !qaRouteAllowed(await store.config(), state, job)) result = { status: 'skipped', error: 'route_no_longer_allowed' };
-    else if (job.target_type === 'member' && !qaRecipientResponsible(state!, job)) result = { status: 'skipped', error: 'recipient_no_longer_responsible' };
+    else if (job.target_type === 'member' && !await qaRecipientAllowed(state!, job, store)) result = { status: 'skipped', error: 'recipient_no_longer_responsible' };
     else {
       const token = await store.token();
       if (!token) throw new DeliveryError('slack_not_configured');
@@ -100,7 +132,7 @@ export async function deliverQaJob(job: Job, owner: string, store: QaDeliverySto
       if (!await store.canSend(job, owner)) throw new DeliveryError('delivery_lease_lost', false, true);
       state = await store.state(job.payload.issueId, job.payload.eventType, job.payload.detail, job.payload.actorId);
       if (!await store.enabled() || !qaRouteAllowed(await store.config(), state, job)) result = { status: 'skipped', error: 'route_no_longer_allowed' };
-      else if (job.target_type === 'member' && !qaRecipientResponsible(state!, job)) result = { status: 'skipped', error: 'recipient_no_longer_responsible' };
+      else if (job.target_type === 'member' && !await qaRecipientAllowed(state!, job, store)) result = { status: 'skipped', error: 'recipient_no_longer_responsible' };
       else {
         if (job.target_type === 'member') {
           if (!await store.canRead(job.target_id, job.team_id, job.payload.issueId)) throw new DeliveryError('recipient_permission_denied');
@@ -112,6 +144,23 @@ export async function deliverQaJob(job: Job, owner: string, store: QaDeliverySto
       }
     }
   } catch (error) { result = failureResult(error, job.attempts); }
+  const noSlackDestination = result.error === 'route_no_longer_allowed' ||
+    (result.status === 'failed' && !['recipient_permission_denied', 'recipient_permission_unavailable',
+      'qa_mention_evidence_unavailable'].includes(result.error));
+  if (job.target_type === 'member' && noSlackDestination) {
+    try {
+      const state = await store.state(job.payload.issueId, job.payload.eventType, job.payload.detail, job.payload.actorId);
+      if (qaRecordAvailable(state, job) && await qaRecipientAllowed(state, job, store)) {
+        if (!await store.finishWithEmailFallback(job, owner, appBase, result)) {
+          throw new DeliveryError('delivery_lease_lost', false, true);
+        }
+        return result.status;
+      }
+    } catch (error) {
+      if (error instanceof DeliveryError && error.uncertain) throw error;
+      result = failureResult(new DeliveryError('qa_email_destination_unavailable', true), job.attempts);
+    }
+  }
   if (!await store.finish(job, owner, result)) throw new DeliveryError('delivery_lease_lost', false, true);
   return result.status;
 }

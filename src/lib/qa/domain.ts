@@ -99,6 +99,15 @@ function qaAttachmentIds(value: unknown, error: string): string[] {
 export function qaCommentAttachmentIds(value: unknown): string[] {
   return qaAttachmentIds(value, 'qa_invalid_comment_attachments');
 }
+export const QA_MAX_COMMENT_MENTIONS = 100;
+export function qaCommentMentionIds(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > QA_MAX_COMMENT_MENTIONS ||
+    value.some(id => typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(id))) {
+    throw new QaError('qa_invalid_comment_mentions');
+  }
+  return [...new Set(value)];
+}
 export function mayAttachToQaEvent(commandType: unknown): boolean {
   return ['submit_fix', 'record_deployment', 'record_verification', 'hold', 'reopen', 'close', 'request_handoff', 'resolve_handoff'].some(type => type === commandType);
 }

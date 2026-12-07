@@ -10,7 +10,13 @@ import { qaPersonDisplay } from '@/lib/qa/peopleDisplay';
 
 vi.mock('react-i18next', async importOriginal => ({ ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/integrations/supabase/client', () => ({ supabase: { auth: { signOut: vi.fn() } } }));
+vi.mock('@/integrations/supabase/client', () => ({
+  USING_MOCK_BACKEND: false,
+  supabase: {
+    auth: { signOut: vi.fn() },
+    functions: { invoke: vi.fn(async () => ({ data: { notifications: [], unreadCount: 0, hasMore: false }, error: null })) },
+  },
+}));
 vi.mock('@/components/qa/QaWorkspace', () => ({ default: () => {
   const { users } = useMemberContext(), auth = useContext(AuthContext);
   return <><UserSelect label="Self profile" value="visitor" options={users} displayProfile={qaPersonDisplay} />

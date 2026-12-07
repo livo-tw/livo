@@ -22,6 +22,7 @@ import QaTargetEditor, { type QaTargetDraft } from './QaTargetEditor';
 import QaVerificationPanel, { type QaVerificationCommand } from './QaVerificationPanel';
 import QaIssueSidebarFields from './QaIssueSidebarFields';
 import { QaText } from './QaText';
+import QaCommentField, { type QaCommentDraft } from './QaCommentField';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMemberContext } from '@/context/MemberContext';
@@ -66,6 +67,7 @@ import { toast } from 'sonner';
 type ActionType = QaCommand['type'];
 const actionLabels: Record<ActionType, string> = { update_fields: 'properties', edit: 'edit', triage: 'triage', start_fix: 'startFix', submit_fix: 'submitFix', record_deployment: 'deployment', record_verification: 'verification', set_state: 'changeState', close: 'close', reopen: 'reopen', hold: 'hold', link_tasks: 'taskLinks', request_handoff: 'actions', accept_handoff: 'actions', resolve_handoff: 'actions' };
 const displayDate = (value: string) => new Date(value).toLocaleString();
+const EMPTY_COMMENT: QaCommentDraft = { body: '', mentions: [] };
 export function QaFailure({ error }: { error: unknown }) {
   const { t } = useTranslation();
   const { message, code } = qaErrorText(t, error);
@@ -88,6 +90,10 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
   const [acknowledgedVerification, setAcknowledgedVerification] = useState<QaVerificationCommand>();
   const issue = acknowledgedIssue && acknowledgedIssue.version > detail.issue.version ? acknowledgedIssue : detail.issue;
   const assignmentOptions = useQaProjectPeople(client, issue.projectId);
+  const mentionableMembers = useMemo(() => {
+    const members = externalQa ? (assignmentOptions ?? []).filter(person => person.isExternal === false) : users;
+    return members.filter(person => person.isActive && person.id !== baseActor.id);
+  }, [assignmentOptions, baseActor.id, externalQa, users]);
   const actor = detail.coordination?.coordinatorId === baseActor.id ? { ...baseActor, qaCoordinatorProjectIds: [...new Set([...(baseActor.qaCoordinatorProjectIds || []), detail.issue.projectId])] } : baseActor;
   const fields = useQaFieldConfiguration(client);
   const manualStates = useQaManualStateVisibility(client);
@@ -106,7 +112,7 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
   const [tab, setTab] = useState<'details' | 'verification' | 'comments' | 'history'>(initialAction === 'record_verification' || initialAction === 'record_deployment' ? 'verification' : 'details');
-  const [comment, setComment] = useState('');
+  const [comment, setComment] = useState(EMPTY_COMMENT);
   const commentFiles = useQaDraftFiles();
   const actionFiles = useQaDraftFiles();
   const commentUpload = useRef<AbortController>();
@@ -126,7 +132,7 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
     if (previous.has(id) === dirty) return previous;
     const next = new Set(previous); if (dirty) next.add(id); else next.delete(id); return next;
   }), []);
-  const refreshBlocked = busy || !!action || handoffOpen || comment !== '' || commentFiles.files.length > 0 || drafts.size > 0;
+  const refreshBlocked = busy || !!action || handoffOpen || comment.body !== '' || commentFiles.files.length > 0 || drafts.size > 0;
   useLayoutEffect(() => { onRefreshBlockedChange?.(refreshBlocked); return () => onRefreshBlockedChange?.(false); }, [onRefreshBlockedChange, refreshBlocked]);
   const [taskSearch, setTaskSearch] = useState('');
   const [links, setLinks] = useState(issue.taskIds);
@@ -168,7 +174,7 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
   const versions = useQaVersions(client, action === 'submit_fix' ? issue.projectId : '');
   const pendingCommand = useRef<{ id: string; command: QaCommand; issue: QaDetail['issue']; attachmentIds: string[]; draft?: QaWorkflowAttachmentDraft; uncertain?: boolean }>();
   const commandSending = useRef(false);
-  const pendingComment = useRef<{ body: string; id: string; attachmentIds: string[]; uncertain?: boolean }>();
+  const pendingComment = useRef<{ body: string; id: string; attachmentIds: string[]; mentionIds?: string[]; uncertain?: boolean }>();
   useEffect(() => {
     const abort = () => { commentUpload.current?.abort(); commandUpload.current?.abort(); };
     window.addEventListener('livo:qa-abort', abort);
@@ -180,7 +186,7 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
     if (commandSending.current) { commandSending.current = false; setBusy(false); }
     actionFiles.clear();
     for (const file of [...commentFiles.current.current]) commentFiles.remove(file.id);
-    setComment('');
+    setComment(EMPTY_COMMENT);
   }, [commentScope]);
   const { issueAttachments, commentAttachments, eventAttachments } = useMemo(() => {
     const issueAttachments: QaAttachment[] = [];
@@ -442,7 +448,7 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
   };
   const postComment = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (commandBusy || attachmentBusy || commentSending.current || (unknownCommand && !pendingComment.current) || (!comment.trim() && !commentFiles.current.current.length)) return;
+    if (commandBusy || attachmentBusy || commentSending.current || (unknownCommand && !pendingComment.current) || (!comment.body.trim() && !commentFiles.current.current.length)) return;
     const scope = commentScope, controller = new AbortController(); commentUpload.current = controller;
     commentSending.current = true; setBusy(true); setError(null); let submitted = false;
     try {
@@ -450,12 +456,13 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
         await uploadCommentDrafts(controller.signal);
         if (controller.signal.aborted || currentCommentScope.current !== scope) return;
         const attachmentIds = commentFiles.current.current.map(file => file.resume.attachment!.id);
-        pendingComment.current = { body: comment, id: qaId(), attachmentIds };
+        const mentionIds = [...new Set(comment.mentions.map(mention => mention.memberId))];
+        pendingComment.current = { body: comment.body, id: qaId(), attachmentIds, mentionIds: mentionIds.length ? mentionIds : undefined };
       }
       const pending = pendingComment.current; submitted = true;
-      await client.comment(issue.id, pending.body, pending.id, pending.attachmentIds);
+      await client.comment(issue.id, pending.body, pending.id, pending.attachmentIds, pending.mentionIds);
       if (controller.signal.aborted || currentCommentScope.current !== scope) return;
-      pendingComment.current = undefined; setUnknownCommand(false); setComment(''); commentFiles.clearCompleted();
+      pendingComment.current = undefined; setUnknownCommand(false); setComment(EMPTY_COMMENT); commentFiles.clearCompleted();
       await onRefresh();
     } catch (failure) {
       if (controller.signal.aborted || currentCommentScope.current !== scope) return;
@@ -590,10 +597,8 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
     </div>
     {(canQaComment(issue, actor) || commentRetryPending) && (
       <form className="comment-composer" onSubmit={postComment}>
-        <div className="min-h-14 overflow-y-auto overscroll-contain [&_textarea]:resize-none">
-          <QaField label={t('qa.commentBody')} multiline rows={2} required={!commentFiles.files.length && !commentRetryPending}
-            maxLength={20000} value={comment} onChange={event => setComment(event.target.value)} disabled={busy} />
-        </div>
+        <QaCommentField key={commentScope} draft={comment} onChange={setComment} members={mentionableMembers}
+          required={!commentFiles.files.length && !commentRetryPending} disabled={busy} />
         {commentRetryPending && <p role="status" className="shrink-0 text-xs text-muted-foreground">{t('qa.commandRetryHint')}</p>}
         <CommentAttachmentPicker
           files={commentFiles.files}
@@ -610,7 +615,7 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
           onRetry={() => void retryCommentUploads()}
           actions={
             <button type="submit" className={`${qaPrimary} shrink-0`}
-              disabled={commandBusy || attachmentBusy || (!commentRetryPending && (unknownCommand || (!comment.trim() && !commentFiles.files.length)))}>
+              disabled={commandBusy || attachmentBusy || (!commentRetryPending && (unknownCommand || (!comment.body.trim() && !commentFiles.files.length)))}>
               {t(commentRetryPending ? 'qa.retryCommand' : 'qa.addComment')}
             </button>
           }

@@ -5,6 +5,7 @@ import ExternalQaShell from '@/components/qa/ExternalQaShell';
 import { parseWorkspaceProfile } from '@/lib/qa/externalProfile';
 import { DEFAULT_QA_WORKFLOW } from '@/lib/qa/workflow';
 import { defaultQaDisplaySettings } from '@/lib/qa/displaySettings';
+import { createQaIssue } from '@/lib/qa/domain';
 
 const generic = vi.hoisted(() => ({ from: vi.fn(), channel: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -18,7 +19,7 @@ vi.mock('@/integrations/supabase/client', () => ({
   },
 }));
 
-afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); window.history.replaceState({}, '', '/'); });
 
 it('runs the real external QA board and report form using only the scoped QA endpoint', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -37,6 +38,7 @@ it('runs the real external QA board and report form using only the scoped QA end
     if (body.action === 'get_workflow') return Response.json(DEFAULT_QA_WORKFLOW);
     if (body.action === 'get_display_settings') return Response.json(defaultQaDisplaySettings());
     if (body.action === 'get_field_configuration') return Response.json({ version: 1, fields: [] });
+    if (body.action === 'external_notifications') return Response.json({ notifications: [], unreadCount: 0, hasMore: false });
     if (body.action === 'my_coordination') return Response.json({ projectIds: [] });
     if (body.action === 'list') return Response.json({ issues: [], total: 0, hasMore: false });
     if (body.action === 'versions') return Response.json([]);
@@ -71,6 +73,53 @@ it('runs the real external QA board and report form using only the scoped QA end
   expect(screen.queryByRole('option', { name: /Disabled engineer/ })).not.toBeInTheDocument();
   fireEvent.click(engineer);
   expect(repair).toHaveTextContent('Example engineer');
+  expect(generic.from).not.toHaveBeenCalled();
+  expect(generic.channel).not.toHaveBeenCalled();
+});
+
+it('opens and reads a scoped external QA notification through the QA inbox and detail routes', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const profile = parseWorkspaceProfile({
+    external: true, id: 'eqa-example', name: 'Example tester', qaEnabled: true, environments: ['Stage'],
+    projects: [{ id: 'approved', name: 'Granted project', isArchived: false }], members: [],
+  });
+  if (!profile.external) throw new Error('Expected scoped QA profile');
+  const now = '2026-12-07T08:00:00.000Z';
+  const issue = createQaIssue({ projectId: 'approved', title: 'Protected test issue', actual: 'Unexpected behavior', observedEnvironment: 'Stage' }, 'qa-example', {
+    actor: { id: 'eqa-example', role: 'member' }, workspaceId: 'default', now, newId: () => 'fixture-id',
+    memberIds: new Set(['eqa-example']), projectIds: new Set(['approved']), taskIds: new Set(),
+  });
+  const notice = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', issueId: issue.id, event: 'ready', title: issue.title, createdAt: now, environments: ['Stage'] };
+  let isRead = false;
+  const requests: Record<string, unknown>[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    requests.push(body);
+    switch (body.action) {
+      case 'get_workflow': return Response.json(DEFAULT_QA_WORKFLOW);
+      case 'get_display_settings': return Response.json(defaultQaDisplaySettings());
+      case 'get_field_configuration': return Response.json({ version: 1, fields: [] });
+      case 'my_coordination': return Response.json({ projectIds: [] });
+      case 'list': return Response.json({ issues: [], total: 0, hasMore: false });
+      case 'project_people': return Response.json({ members: [], hasMore: false });
+      case 'versions': return Response.json([]);
+      case 'external_notifications': return Response.json({ notifications: [{ ...notice, isRead }], unreadCount: isRead ? 0 : 1, hasMore: false });
+      case 'external_notification_read': isRead = true; return Response.json({ id: body.id, isRead });
+      case 'get': return Response.json({ issue, comments: [], attachments: [], events: [] });
+      default: throw new Error('Unexpected QA action ' + body.action);
+    }
+  }));
+  const view = render(<ExternalQaShell profile={profile} reload={vi.fn(async () => {})} />);
+  const bell = await screen.findByRole('button', { name: 'notification.unreadCount' });
+  expect(screen.queryByText(issue.title)).not.toBeInTheDocument();
+  fireEvent.click(bell);
+  const row = await screen.findByRole('button', { name: new RegExp(issue.title) });
+  expect(row).toHaveTextContent('qa.externalNotice.ready · Stage');
+  fireEvent.click(row);
+  await waitFor(() => expect(requests).toContainEqual({ action: 'external_notification_read', id: notice.id }));
+  await waitFor(() => expect(requests).toContainEqual({ action: 'get', id: issue.id }));
+  expect(new URL(window.location.href).searchParams.get('qa')).toBe(issue.id);
+  await waitFor(() => expect(within(view.container.querySelector('header')!).getByRole('button', { name: 'notification.panelTitle' })).toBeInTheDocument());
   expect(generic.from).not.toHaveBeenCalled();
   expect(generic.channel).not.toHaveBeenCalled();
 });

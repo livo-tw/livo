@@ -6,6 +6,7 @@ import { SUPABASE_URL } from '@/lib/gatewayUrl';
 import { parseQaWorkflow, validateQaWorkflow, type QaWorkflow } from './workflow';
 import { parseQaManualStateVisibility, validateQaManualStateVisibility, type QaManualStateVisibility } from './manualStateVisibility';
 import { defaultQaDisplaySettings, validateQaDisplaySettings, type QaDisplaySettings } from './displaySettings';
+import type { QaExternalInbox } from './notifications';
 import { canManageQaConfiguration, parseQaFieldConfiguration, validateQaFieldConfiguration, type QaFieldConfiguration } from './fields';
 import { qaVersionSuggestions } from './versions';
 import { randomUUID } from '@/lib/generateId';
@@ -105,6 +106,16 @@ export function createQaClient(options: QaClientOptions) {
     return clone(demoCoordination.get(`${ctx.workspaceId}:${projectId}`) ?? {projectId,coordinatorId:null,version:0});
   };
   const api = {
+    async externalNotifications(offset = 0, signal?: AbortSignal): Promise<QaExternalInbox> {
+      ensureEnabled();
+      if (mock) return { notifications: [], unreadCount: 0, hasMore: false };
+      return request('external_notifications', offset ? { offset } : {}, signal);
+    },
+    async markExternalNotificationRead(id: string, signal?: AbortSignal): Promise<{ id: string; isRead: true }> {
+      ensureEnabled();
+      if (mock) throw new QaClientError('qa_forbidden', 403);
+      return request('external_notification_read', { id }, signal);
+    },
     async filterPeople(input: { projectIds?: string[]; offset?: number }, signal?: AbortSignal): Promise<{ members: QaFilterPerson[]; hasMore: boolean }> {
       ensureEnabled();
       if (mock) return { members: [], hasMore: false };
@@ -268,11 +279,12 @@ export function createQaClient(options: QaClientOptions) {
       if (!canQaDelete(detail.issue, options.context().actor)) throw new QaClientError('qa_forbidden', 403);
       demoIssues.delete(issue.id);
     },
-    async comment(id: string, body: string, commandId = qaId(), inputAttachmentIds: string[] = []): Promise<QaComment> {
+    async comment(id: string, body: string, commandId = qaId(), inputAttachmentIds: string[] = [], mentionIds?: string[]): Promise<QaComment> {
       ensureEnabled();
       const attachmentIds = qaCommentAttachmentIds(inputAttachmentIds);
       if ((!body.trim() && !attachmentIds.length) || body.length > 20000) throw new QaError('qa_invalid_comment');
-      if (!mock) return request('comment', { id, commandId, body, attachmentIds });
+      const mentions = mentionIds?.length ? { mentionIds } : {};
+      if (!mock) return request('comment', { id, commandId, body, attachmentIds, ...mentions });
       return demoOnce(commandId, () => {
         const ctx = options.context(), detail = getDemo(id);
         const files = attachmentIds.map(fileId => {
@@ -284,7 +296,7 @@ export function createQaClient(options: QaClientOptions) {
         detail.comments.push(comment);
         for (const file of files) { detail.attachments.push({ ...file, commentId: comment.id }); demoPendingAttachments.delete(file.id); }
         return comment;
-      }, { id, body, attachmentIds });
+      }, { id, body, attachmentIds, ...mentions });
     },
     async uploadComment(id: string, file: File, onProgress?: (percent: number) => void, signal?: AbortSignal, resume: QaUploadResume = {}): Promise<QaAttachment> {
       return api.upload(id, file, onProgress, signal, resume, 'comment');

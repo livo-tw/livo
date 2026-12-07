@@ -267,6 +267,49 @@ async function loadNotifySettings(env: Env, workspaceId: string): Promise<Notify
   };
 }
 
+function personalDmInWindow({ dmEnabled, dmStartHour, dmEndHour }: NotifySettings): boolean {
+  const hour = new Date(Date.now() + 8 * 60 * 60 * 1000).getUTCHours();
+  return dmEnabled && (dmStartHour <= dmEndHour
+    ? hour >= dmStartHour && hour < dmEndHour
+    : hour >= dmStartHour || hour < dmEndHour);
+}
+
+/** Internal sender for command-driven notifications. The owning feature supplies live read authorization. */
+export async function sendCommittedSlackDm(env: Env, ws: string, notice: {
+  memberId: string;
+  receiptId: string;
+  text: string;
+  blocks: SlackBlock[];
+  authorizedEmail: () => Promise<string | null>;
+}): Promise<'sent' | 'unavailable' | 'rejected' | 'claimed'> {
+  if (isDemoWorkspace(env, ws) || !await checkProfessional(env, ws) || !personalDmInWindow(await loadNotifySettings(env, ws))) return 'unavailable';
+  const token = await resolveSlackToken(env, ws);
+  if (!token) return 'unavailable';
+  const sc = { token };
+  const email = await notice.authorizedEmail();
+  if (!email || await slackLinkDisabled(env, ws, notice.memberId)) return 'unavailable';
+  let dm: string | null;
+  try {
+    const user = await findSlackUserId(sc, email, true);
+    dm = user ? await openDm(sc, user, true) : null;
+  } catch {
+    // Opening the destination cannot send a notice, so Email is safe here.
+    return 'unavailable';
+  }
+  if (!dm) return 'unavailable';
+  if (await resolveSlackToken(env, ws) !== token || !await checkProfessional(env, ws)
+    || !personalDmInWindow(await loadNotifySettings(env, ws))
+    || await slackLinkDisabled(env, ws, notice.memberId) || await notice.authorizedEmail() !== email) return 'unavailable';
+  const receipt = await env.DB.prepare('INSERT OR IGNORE INTO qa_slack_receipts(id,workspace_id,created_at) VALUES(?,?,?)')
+    .bind(notice.receiptId, ws, new Date().toISOString()).run();
+  if (receipt.meta.changes === 0) return 'claimed';
+  if (receipt.meta.changes !== 1) throw new Error('slack_delivery_claim_unconfirmed');
+  // Transport failures or ambiguous post responses must not produce a second
+  // message by Email. Only a definitive Slack rejection enables fallback.
+  const posted = await postMessage(sc, dm, notice.text, notice.blocks, 'LIVO', ':bell:', true);
+  return posted.ok ? 'sent' : 'rejected';
+}
+
 // ─── handleSlackNotify ─────────────────────────────────────────────────────
 
 /**
@@ -368,13 +411,7 @@ export async function executeSlackNotify(env: Env, auth: AuthCtx, payload: Row):
   // DMs: only the task's own recipients, narrowed by the request.
   const allowed = dmRecipients(type, task, auth.member.id, mentioned);
   if (allowed.size > 0 && requested.size > 0) {
-    // Time window check (Taiwan time UTC+8), wrap-around supported
-    const currentHour = new Date(Date.now() + 8 * 60 * 60 * 1000).getUTCHours();
-    const { dmStartHour: startHour, dmEndHour: endHour } = settings;
-    const inWindow = startHour <= endHour
-      ? currentHour >= startHour && currentHour < endHour
-      : currentHour >= startHour || currentHour < endHour;
-    if (settings.dmEnabled && inWindow) {
+    if (personalDmInWindow(settings)) {
       const ids = [...allowed.keys()];
       const { results } = await env.DB.prepare(
         `SELECT id, email, email_identity_verified FROM members WHERE workspace_id = ? AND is_active = 1 AND id IN (${ids.map(() => '?').join(',')})`

@@ -77,12 +77,15 @@ describe('QA notifications', () => {
   });
   it('say what happened to the bug instead of a generic label', async () => {
     rows.value = [notification('n1', 'qa_update', qa('create')), notification('n2', 'qa_update', qa('created')), notification('n3', 'qa_update', qa('comment')),
-      notification('n4', 'qa_update', qa('request_handoff')), notification('n5', 'qa_update', qa('something_new'))];
+      notification('n4', 'qa_update', qa('request_handoff')), notification('n5', 'qa_update', qa('something_new')),
+      notification('n6', 'qa_update', qa('mention')),
+      notification('n7', 'qa_update', JSON.stringify({ kind: 'qa', issueId: 'issue-participant', title: 'Checkout participant mention', event: 'comment', mentioned: true }))];
     render(<NotificationPanel />);
     fireEvent.click(screen.getByRole('button', { name: /notifications/i }));
     expect(await screen.findByText('Checkout comment')).toBeTruthy();
     expect(screen.getAllByText('reported a new bug')).toHaveLength(2);
     expect(screen.getByText('commented on a bug')).toBeTruthy();
+    expect(screen.getAllByText('mentioned you in a bug comment')).toHaveLength(2);
     expect(screen.getByText('asked you to take over a bug')).toBeTruthy();
     expect(screen.getByText('updated a bug')).toBeTruthy();
   });

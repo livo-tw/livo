@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deliveryStore, recipientCanRead } from '../../docker/volumes/functions/slack-deliver/backend';
+import { qaDeliveryStore } from '../../docker/volumes/functions/slack-deliver/qa-backend';
 import { deliverJob, type DeliveryStore, type Job, type Row } from '../../docker/volumes/functions/slack-deliver/core';
 
 const values: Record<string, string> = { SUPABASE_URL: 'https://db.example.com', SUPABASE_SERVICE_ROLE_KEY: 'example-service',
@@ -72,6 +73,35 @@ describe('Slack personal delivery uses the recipient LIVO identity', () => {
       const reads = backend(options);
       await expect(recipientCanRead(env, 'member', 'TEXAMPLE', 'qa_issues', 'record')).rejects.toThrow('recipient_permission_unavailable');
       expect(reads).toHaveLength(1); expect(reads[0].table).toBe('qa');
+    });
+});
+
+describe('QA personal mention evidence', () => {
+  const mention: Job = { id: 1, team_id: 'TEXAMPLE', task_id: 'qa:issue', target_type: 'member',
+    target_id: 'reader', attempts: 1, payload: { issueId: 'issue', commentId: 'comment', actorId: 'author',
+      notificationId: 'notice', eventType: 'mention' } };
+  it.each(['comment', 'mention'])('accepts the exact authorized %s notice for the same stored comment', async event => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/notifications')) {
+        expect(Object.fromEntries(url.searchParams)).toMatchObject({ id: 'eq.notice', recipient_id: 'eq.reader',
+          sender_id: 'eq.author', type: 'eq.qa_update' });
+        return Response.json([{ content: JSON.stringify({ kind: 'qa', issueId: 'issue', commentId: 'comment', event, mentioned: true }) }]);
+      }
+      expect(url.pathname).toBe('/rest/v1/qa_comments');
+      expect(Object.fromEntries(url.searchParams)).toMatchObject({ id: 'eq.comment', workspace_id: 'eq.default',
+        issue_id: 'eq.issue', actor_id: 'eq.author' });
+      return Response.json([{ id: 'comment' }]);
+    }));
+    expect(await qaDeliveryStore(env, deliveryStore(env), async () => false).mentionStillValid(mention)).toBe(true);
+  });
+  it.each([{ mentioned: false }, { mentioned: true, commentId: 'other' }, { mentioned: true, issueId: 'other' }, { mentioned: true, event: 'edit' }])(
+    'rejects incomplete or mismatched committed mention evidence %j', async override => {
+      const notice = { kind: 'qa', issueId: 'issue', commentId: 'comment', event: 'comment', mentioned: false, ...override };
+      vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => Response.json(
+        String(input).includes('/notifications?') ? [{ content: JSON.stringify(notice) }] : [{ id: 'comment' }],
+      )));
+      expect(await qaDeliveryStore(env, deliveryStore(env), async () => false).mentionStillValid(mention)).toBe(false);
     });
 });
 

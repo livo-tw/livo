@@ -26,6 +26,7 @@ vi.mock('@/components/qa/QaWorkspace', async () => {
   } };
 });
 vi.mock('@/components/RequiredPasswordChange', () => ({ default: () => <p>Choose own password</p> }));
+vi.mock('@/components/qa/ExternalQaNotifications', () => ({ default: () => <button type="button">External inbox</button> }));
 
 const granted = parseWorkspaceProfile({
   external: true, id: 'external-example', name: 'External Example', qaEnabled: true, environments: ['Stage'],
@@ -86,9 +87,11 @@ it('fails closed and removes the QA workspace after the last grant is revoked', 
   expect(screen.queryByText('Internal application')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'common.retry' }));
   expect(await screen.findByText(/QA: Granted project/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'External inbox' })).toBeInTheDocument();
   fireEvent(window, new Event('focus'));
   expect(await screen.findByText('qa.externalNoProjects')).toBeInTheDocument();
   expect(screen.queryByText(/QA: Granted project/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'External inbox' })).not.toBeInTheDocument();
   expect(screen.queryByText('Internal application')).not.toBeInTheDocument();
 });
 

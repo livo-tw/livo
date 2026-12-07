@@ -3,7 +3,8 @@ import type { Context } from 'hono';
 import type { AppContext, AuthCtx, Ctx, Env } from './env';
 import { DEMO_BLOCKED_MESSAGE, isDemoMember } from './env';
 import { notifyChanges } from './notify';
-import { syncQaSlackIssue } from './qaSlackSync';
+import { sendCommittedQaSlackMentions, sendCommittedQaSlackNotice, syncQaSlackIssue } from './qaSlackSync';
+import { QA_MEMBER_ISSUE_READ } from './qaIssueRead';
 import { parseQaWorkflow, validateQaWorkflow } from './qa/workflow';
 import { parseQaManualStateVisibility, validateQaManualStateVisibility } from './qa/manualStateVisibility';
 import { parseQaDisplaySettings, validateQaDisplaySettings } from './qa/displaySettings';
@@ -11,7 +12,7 @@ import { isDeploymentQueueOperator } from './deploymentQueue';
 import { canManageQaConfiguration, parseQaFieldConfiguration, validateQaFieldConfiguration } from './qa/fields';
 import { qaVersionSuggestions } from './qa/versions';
 import {
-  applyQaCommand, qaCommentAttachmentIds, qaEventAttachmentIds, mayAttachToQaEvent, canQaComment, canQaDelete, createQaIssue, normalizeQaListFilters, qaEventDetail, qaIdSearch, qaNotificationRecipients, validateQaHandoff, QaError, QA_STATES,
+  applyQaCommand, qaCommentAttachmentIds, qaCommentMentionIds, qaEventAttachmentIds, mayAttachToQaEvent, canQaComment, canQaDelete, createQaIssue, normalizeQaListFilters, qaEventDetail, qaIdSearch, qaNotificationRecipients, validateQaHandoff, QaError, QA_STATES,
   type QaCommand, type QaContext, type QaIssue, type QaComment, type QaEvent,
   type QaListInput, type QaCreateInput,
 } from './qa/domain';
@@ -114,7 +115,7 @@ export function qaErrorResponse(c:C, err:unknown): Response {
   if(e.status>=500) console.error('[qa]',err);
   return c.json({error:{code:e.code,message:e.code}},e.status as 400);
 }
-async function commit(c:C, commandId:string, hash:string, before:QaIssue|null, after:QaIssue, type:string, result:unknown, comment?:QaComment, fieldConfigurationRaw?:string|null, eventAttachmentIds:readonly string[]=[]):Promise<unknown> {
+async function commit(c:C, commandId:string, hash:string, before:QaIssue|null, after:QaIssue, type:string, result:unknown, comment?:QaComment, fieldConfigurationRaw?:string|null, eventAttachmentIds:readonly string[]=[], mentionIds:readonly string[]=[]):Promise<unknown> {
   const env=c.env, auth=c.get('auth'), ws=auth.member.workspaceId, now=new Date().toISOString();
   // The command trigger re-checks the actor's login; a personal API key records its member's login.
   const authId=await commandAuthId(env,auth);
@@ -155,14 +156,61 @@ async function commit(c:C, commandId:string, hash:string, before:QaIssue|null, a
     triagers=(coordinator.length?coordinator:rows.results).map(row=>row.id);
   }
   const recipients=qaNotificationRecipients(after,type as QaCommand['type']|'create'|'comment',auth.member.id,triagers);
-  for(const recipient of recipients) statements.push(env.DB.prepare("INSERT INTO notifications(workspace_id,id,recipient_id,sender_id,type,task_id,content,is_read,created_at) SELECT ?,?,?,?,'qa_update',NULL,?,0,? WHERE EXISTS(SELECT 1 FROM members WHERE workspace_id=? AND id=? AND is_active=1)").bind(ws,crypto.randomUUID(),recipient,auth.member.id,JSON.stringify({kind:'qa',issueId:after.id,title:after.title,event:type}),now,ws,recipient));
-  try { await env.DB.batch(statements); }
+  const mentioned = new Set(mentionIds.filter(id => id !== auth.member.id));
+  const participants = new Set(recipients);
+  const notificationIndex = statements.length;
+  if (participants.size || mentioned.size) {
+    const candidates = [...new Set([...participants, ...mentioned])].map(recipient => ({
+      id: crypto.randomUUID(), recipient, participant: participants.has(recipient), mentioned: mentioned.has(recipient),
+    }));
+    const notice = {kind:'qa', issueId:after.id, title:after.title, event:type, ...(comment ? {commentId:comment.id} : {})};
+    // Prove the selected recipient can GET this exact issue, with the same
+    // authorization query used by GET itself, using fresh transactional state.
+    statements.push(env.DB.prepare(`WITH candidates AS (
+      SELECT m.id AS recipient,json_extract(n.value,'$.id') AS id,
+        json_extract(n.value,'$.participant') AS participant,
+        json_extract(n.value,'$.mentioned')=1 AND EXISTS(
+          SELECT 1 ${QA_MEMBER_ISSUE_READ} AND reader.id=m.id
+            AND EXISTS(SELECT 1 FROM auth_users u WHERE u.id=reader.auth_id AND u.banned=0)
+        ) AS authorized_mention
+      FROM json_each(?) n JOIN members m ON m.workspace_id=? AND m.is_active=1 AND m.id=json_extract(n.value,'$.recipient')
+    )
+    INSERT INTO notifications(workspace_id,id,recipient_id,sender_id,type,task_id,content,is_read,created_at)
+      SELECT ?,id,recipient,?,'qa_update',NULL,
+        CASE WHEN authorized_mention AND participant THEN ?
+             WHEN authorized_mention THEN ? ELSE ? END,0,?
+      FROM candidates WHERE participant OR authorized_mention
+      RETURNING workspace_id,id,recipient_id,sender_id,type,task_id,content,is_read,created_at`)
+      .bind(ws,after.id,JSON.stringify(candidates),ws,ws,auth.member.id,
+        JSON.stringify({...notice,mentioned:true}),JSON.stringify({...notice,event:'mention',mentioned:true}),
+        JSON.stringify(notice),now));
+  }
+  let committedNotices: Record<string,unknown>[];
+  try {
+    const committed = await env.DB.batch<Record<string,unknown>>(statements);
+    committedNotices = committed[notificationIndex]?.results ?? [];
+  }
   catch(err) {const prior=await receipt(env,ws,commandId,hash,auth.member.id);if(prior!==undefined)return prior;
     if(attachmentIds.length&&/NOT NULL constraint failed: qa_commands\.request_hash/i.test(String(err)))throw new QaError(comment?'qa_invalid_comment_attachments':'qa_invalid_event_attachments',409);
     throw sqlError(err);}
   // Never make the client retry a committed command because the transport wake-up failed.
-  try {notifyChanges(env,c.executionCtx,[{table:'qa_issues',eventType:before?'UPDATE':'INSERT',new:{id:after.id,workspace_id:ws,project_id:after.projectId,version:after.version},old:null}],ws);}catch{/* polling/readback still works */}
+  try {
+    notifyChanges(env,c.executionCtx,[
+      {table:'qa_issues',eventType:before?'UPDATE':'INSERT',new:{id:after.id,workspace_id:ws,project_id:after.projectId,version:after.version},old:null},
+      ...committedNotices.map(row=>({table:'notifications',eventType:'INSERT' as const,new:row,old:null})),
+    ],ws);
+  } catch { /* polling/readback still works */ }
   try {c.executionCtx.waitUntil(syncQaSlackIssue(env,ws,after).catch(()=>console.error('qa_slack_sync_failed')));}catch{/* committed state never depends on Slack */}
+  try {
+    c.executionCtx.waitUntil(sendCommittedQaSlackNotice(env, ws, before, after, type, auth.member.id)
+      .catch(() => console.error('qa_private_notice_failed')));
+  } catch { /* committed state never depends on Slack */ }
+  if (comment && mentioned.size && committedNotices.length) {
+    try {
+      c.executionCtx.waitUntil(sendCommittedQaSlackMentions(env, ws, after, comment, committedNotices)
+        .catch(() => console.error('qa_private_mentions_failed')));
+    } catch { /* committed state never depends on Slack */ }
+  }
   return result;
 }
 /**
@@ -484,7 +532,11 @@ export async function handleQa(c:C):Promise<Response> {
     if(action==='restore')return c.json(await restore(c,body));
     if(action==='list')return c.json(await list(c.env,ws,auth.member.id,(body.input??{}) as QaListInput));
     if(action==='get') {
-      const id=qaId(body.id),issue=await getQaIssue(c.env,ws,id);
+      const id=qaId(body.id);
+      const readable=await c.env.DB.prepare(`SELECT q.data ${QA_MEMBER_ISSUE_READ} AND reader.id=?`)
+        .bind(ws,id,auth.member.id).first<{data:string}>();
+      if(!readable)throw new QaError('qa_not_found',404);
+      const issue=JSON.parse(readable.data) as QaIssue;
       const [comments,events,attachments]=await Promise.all([
         c.env.DB.prepare('SELECT id,issue_id AS issueId,actor_id AS actorId,body,created_at AS createdAt FROM qa_comments WHERE workspace_id=? AND issue_id=? ORDER BY created_at,id').bind(ws,id).all<QaComment>(),
         c.env.DB.prepare('SELECT id,issue_id AS issueId,actor_id AS actorId,type,detail,version,created_at AS createdAt FROM qa_events WHERE workspace_id=? AND issue_id=? ORDER BY version,created_at,id').bind(ws,id).all<QaEvent>(),
@@ -514,10 +566,12 @@ export async function handleQa(c:C):Promise<Response> {
     if(action==='comment') {
       if(!canQaComment(before,{id:auth.member.id,role:auth.member.role}))throw new QaError('qa_forbidden',403);
       const attachmentIds=qaCommentAttachmentIds(body.attachmentIds);
+      const mentionIds=qaCommentMentionIds(body.mentionIds);
+      if(mentionIds.length&&(typeof body.body!=='string'||!body.body.trim()))throw new QaError('qa_invalid_comment_mentions');
       if(typeof body.body!=='string'||(!body.body.trim()&&!attachmentIds.length)||body.body.length>20000||body.body.includes('\0'))throw new QaError('qa_invalid_comment');
       const now=new Date().toISOString(),comment:QaComment={id:crypto.randomUUID(),issueId:id,actorId:auth.member.id,body:body.body.trim(),createdAt:now,attachmentIds};
       const after={...before,version:before.version+1,updatedAt:now};
-      return c.json(await commit(c,commandId,hash,before,after,'comment',comment,comment));
+      return c.json(await commit(c,commandId,hash,before,after,'comment',comment,comment,undefined,[],mentionIds));
     }
     if(!Number.isSafeInteger(body.expectedVersion)||body.expectedVersion!==before.version)throw new QaError('qa_conflict',409);
     const command=body.command as QaCommand;if(!command||typeof command.type!=='string')throw new QaError('qa_invalid_command');
