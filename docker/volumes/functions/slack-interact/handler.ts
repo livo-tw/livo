@@ -1,4 +1,4 @@
-import { handleTaskUnfurl, isTaskUnfurlOpenPayload, isTaskUnfurlPayload, type TaskUnfurlActions } from './slackTaskUnfurl.ts';
+import { confirmSharedTitles, handleTaskUnfurl, isTaskUnfurlOpenPayload, isTaskUnfurlPayload, isTitleConsentAction, type TaskUnfurlActions } from './slackTaskUnfurl.ts';
 import { handleKnowledgeWork } from './knowledge-work-handler.ts';
 import type { KnowledgeWorkData } from './knowledge-work-backend.ts';
 import { handleWork } from './work-handler.ts';
@@ -111,6 +111,10 @@ const safeError = (error: unknown) => error instanceof Error && error.name === '
 /** The transport never interprets commands. All ACK response payloads originate here. */
 export async function handleInteraction(p: Row, envelopeId: string, d: Actions): Promise<Row> {
   if (isTaskUnfurlOpenPayload(p)) return {};
+  if (isTitleConsentAction(p)) {
+    d.background(confirmSharedTitles(p, d.taskUnfurl).catch(() => console.error('slack_title_confirmation_failed')));
+    return {};
+  }
   if (isTaskUnfurlPayload(p)) {
     // Group membership and per-recipient reads run after the Socket Mode relay's ACK.
     return handleTaskUnfurl(p, d.taskUnfurl, work => {

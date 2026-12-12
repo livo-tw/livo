@@ -1,5 +1,5 @@
 import { createTaskUnfurlActions } from './task-unfurl-backend.ts';
-import { createGroupDmUnfurlActions } from './slackTaskUnfurl.ts';
+import { createGroupDmUnfurlActions, createTitleConsent } from './slackTaskUnfurl.ts';
 import { createKnowledgeWorkData } from './knowledge-work-backend.ts';
 import { createWorkData, executeSlackWorkCommand } from './work-backend.ts';
 import { createReleaseData } from './release-backend.ts';
@@ -303,12 +303,14 @@ export function createActions(env: Environment, background: (work: Promise<unkno
   actions.taskUnfurl = createTaskUnfurlActions(env.get('APP_BASE_URL') || '', actions, memberDb, () => admin.setting('slack_delivery'));
   const readerToken = env.get('SLACK_MPIM_READER_TOKEN')?.trim();
   const reader = readerToken ? slackClient(env, admin, readerToken) : slack;
-  actions.taskUnfurl.groupDm = channelId => createGroupDmUnfurlActions(channelId, async payload => {
+  const existingActor = async (payload: Row) => {
     try { return await resolveActor(payload, false); }
     catch (error) {
       if (error instanceof Error && error.name === 'ActionError') return;
       throw error;
     }
-  }, reader);
+  };
+  actions.taskUnfurl.groupDm = channelId => createGroupDmUnfurlActions(channelId, existingActor, reader);
+  actions.taskUnfurl.titleConsent = createTitleConsent(env.get('SLACK_INTERNAL_SECRET'), 'self-host', existingActor);
   return actions;
 }

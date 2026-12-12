@@ -1,4 +1,4 @@
-import { handleTaskUnfurl, isTaskUnfurlOpenPayload, isTaskUnfurlPayload } from './slackTaskUnfurl';
+import { confirmSharedTitles, handleTaskUnfurl, isTaskUnfurlOpenPayload, isTaskUnfurlPayload, isTitleConsentAction } from './slackTaskUnfurl';
 import { createCloudTaskUnfurlActions } from './taskUnfurl';
 import { parseDeploymentEnvironments } from './qa/environments';
 import { groupProjectsByLine } from './qa/projectGroups';
@@ -163,10 +163,11 @@ export async function handleQaSlackHttp(c: Context<AppContext>): Promise<Respons
     const payload = c.req.header('content-type')?.includes('application/json') ? JSON.parse(body) : form.has('payload') ? JSON.parse(form.get('payload')!) : Object.fromEntries(form);
     if (payload.type === 'url_verification') return c.json({challenge:payload.challenge});
     if (isTaskUnfurlOpenPayload(payload)) return c.json({});
-    if (isTaskUnfurlPayload(payload)) {
+    if (isTaskUnfurlPayload(payload) || isTitleConsentAction(payload)) {
       const actions = createCloudQaSlackActions(c.env, ws, c.executionCtx);
-      c.executionCtx.waitUntil(handleTaskUnfurl(payload, createCloudTaskUnfurlActions(c.env, ws, c.executionCtx, actions.actor, actions))
-        .catch(() => { console.error('task_unfurl_failed'); }));
+      const previews = createCloudTaskUnfurlActions(c.env, ws, c.executionCtx, actions.actor, actions);
+      const work = isTitleConsentAction(payload) ? confirmSharedTitles(payload, previews) : handleTaskUnfurl(payload, previews);
+      c.executionCtx.waitUntil(work.catch(() => { console.error('task_unfurl_failed'); }));
       return c.json({});
     }
     if (isKnowledgeSlackPayload(payload)) return c.json(await handleKnowledgeSlack(payload, createCloudKnowledgeSlackActions(c.env,ws,c.executionCtx)) || {});

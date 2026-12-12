@@ -21,10 +21,11 @@ describe('built-in Socket Mode relay', () => {
     const relay = startRelay({ fetchImpl: network, log });
     expect(relay.active).toBe(false); expect(network).not.toHaveBeenCalled(); expect(log).not.toHaveBeenCalled(); relay.stop();
   });
-  it('ACKs within 3 seconds, forwards the secret, returns options, deduplicates and reconnects', async () => {
+  it('ACKs previews promptly while preserving durable events, responses, and reconnects', async () => {
     const sockets: Duplex[] = [], acks: { data: any; at: number }[] = [], forwarded: any[] = [], logs: string[] = [];
     let base = '', seenSecret = '', opens = 0;
     let persistEvent: (() => void) | undefined;
+    let finishPreview: (() => void) | undefined;
     const server = createServer(async (req, res) => {
       if (req.url === '/open') { opens++; res.end(JSON.stringify({ ok: true, url: base.replace('http:', 'ws:') + '/socket' })); return; }
       let raw = ''; for await (const part of req) raw += part;
@@ -34,6 +35,11 @@ describe('built-in Socket Mode relay', () => {
         if (forwarded.filter(e => e.envelope_id === 'durable').length === 1) { res.statusCode = 503; res.end('{}'); return; }
         await new Promise<void>(resolve => { persistEvent = resolve; });
       }
+      if (envelope.envelope_id === 'preview') {
+        if (forwarded.filter(e => e.envelope_id === 'preview').length === 1) { res.statusCode = 503; res.end('{}'); return; }
+        await new Promise<void>(resolve => { finishPreview = resolve; });
+      }
+      if (envelope.envelope_id === 'preview-unavailable') { res.statusCode = 503; res.end('{}'); return; }
       if (envelope.envelope_id === 'slow') await new Promise(resolve => setTimeout(resolve, 2800));
       res.end(JSON.stringify(envelope.envelope_id === 'disabled' ? { disabled: true } : { options: [] }));
     });
@@ -82,6 +88,34 @@ describe('built-in Socket Mode relay', () => {
       expect(forwarded.filter(e => e.envelope_id === 'durable')).toHaveLength(2);
       expect(acks.some(a => a.data.envelope_id === 'durable')).toBe(false);
       persistEvent!(); await until(() => acks.some(a => a.data.envelope_id === 'durable'));
+
+      const sendPreview = (id: string, eventId: string) => sockets[sockets.length - 1].write(frame({
+        envelope_id: id, type: 'events_api', accepts_response_payload: false,
+        payload: { type: 'event_callback', event_id: eventId, event: {
+          type: 'link_shared', channel: 'CEXAMPLE', message_ts: '1796000000.000001',
+          links: [{ url: 'https://example.com/?qa=example-card' }],
+        } },
+      }));
+      const previewStarted = Date.now();
+      sendPreview('preview', 'event-preview');
+      await until(() => acks.some(a => a.data.envelope_id === 'preview'));
+      const previewAck = acks.find(a => a.data.envelope_id === 'preview')!;
+      expect(previewAck.at - previewStarted).toBeLessThan(1000);
+      expect(previewAck.data).toEqual({ envelope_id: 'preview' });
+      sendPreview('preview-redelivery', 'event-preview');
+      await until(() => !!finishPreview && acks.some(a => a.data.envelope_id === 'preview-redelivery'));
+      expect(forwarded.filter(e => e.payload.event_id === 'event-preview').map(e => e.envelope_id)).toEqual(['preview', 'preview']);
+      finishPreview!();
+
+      const relayFailures = () => logs.filter(text => text === 'Slack relay upstream unavailable').length;
+      const failuresBeforePreview = relayFailures();
+      sendPreview('preview-unavailable', 'event-unavailable');
+      await until(() => acks.some(a => a.data.envelope_id === 'preview-unavailable'));
+      await until(() => relayFailures() === failuresBeforePreview + 1);
+      sendPreview('unavailable-redelivery', 'event-unavailable');
+      await until(() => acks.some(a => a.data.envelope_id === 'unavailable-redelivery'));
+      expect(forwarded.filter(e => e.payload.event_id === 'event-unavailable').map(e => e.envelope_id))
+        .toEqual(['preview-unavailable', 'preview-unavailable', 'preview-unavailable']);
       expect(opens).toBe(2);
       expect(logs.join('\n')).not.toMatch(/private-example-content|example-app-token|example-secret/);
     } finally {

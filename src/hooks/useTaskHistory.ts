@@ -1,11 +1,12 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import type { Task } from '@/types';
+import { taskBackgroundSearch } from '@/lib/viewUrl';
 
 /**
  * An open task is a step in the browser history, so Back (and the Android back
  * button) closes it instead of leaving the app, and Forward opens it again.
- * Opening adds an entry with ?task=KEY; closing in the app only removes the
- * parameter, so it never moves the history under another view's own parameters.
+ * The address bar identifies only the top card. Closing in the app restores
+ * the background view without moving the history.
  */
 export function useTaskHistory(selectedTask: Task | null, setSelectedTask: Dispatch<SetStateAction<Task | null>>, allTasks: Task[]) {
   const current = useRef(selectedTask); current.current = selectedTask;
@@ -15,12 +16,23 @@ export function useTaskHistory(selectedTask: Task | null, setSelectedTask: Dispa
   useEffect(() => {
     const url = new URL(window.location.href);
     const inUrl = url.searchParams.get('task');
-    if (key && inUrl !== key) {
+    const state = window.history.state;
+    if (key) {
+      const previous = url.href;
+      url.search = '';
+      url.hash = '';
       url.searchParams.set('task', key);
-      window.history.pushState({ ...(window.history.state || {}), livoTask: key }, '', url.toString());
-    } else if (!key && inUrl) {
+      if (url.href === previous) return;
+      const entry = { ...state, livoTask: key, livoBackground: taskBackgroundSearch() };
+      if (inUrl === key) window.history.replaceState(entry, '', url);
+      else window.history.pushState(entry, '', url);
+    } else if (inUrl) {
       url.searchParams.delete('task');
-      window.history.replaceState(window.history.state, '', url.toString());
+      if (state?.livoTask === inUrl) {
+        const { livoTask, livoBackground, ...rest } = state;
+        if (!url.search) url.search = taskBackgroundSearch();
+        window.history.replaceState(rest, '', url);
+      } else window.history.replaceState(state, '', url);
     }
   }, [key]);
 

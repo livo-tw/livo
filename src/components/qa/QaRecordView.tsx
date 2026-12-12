@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { useUIContext } from '@/context/UIContext';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
-import { copyCardLink } from '@/lib/clipboard';
+import { cardLinkCopyFailure, copyCardLink } from '@/lib/clipboard';
 import { qaDeepLinkUrl } from '@/lib/appDeepLink';
 import { qaShortId } from '@/lib/qa/shortId';
 import { hasQaNavigationGuard } from '@/lib/qa/navigationGuard';
@@ -28,6 +28,16 @@ export default function QaRecordView({ title, creating = false, busy, suspended 
   const titleId = useId();
   const top = IS_DEMO_PRO ? DEMO_BANNER_HEIGHT : 0;
   const close = () => { if (!busy && !hasQaNavigationGuard()) onClose(); else toast.info(t('qa.finishPending')); };
+  const handleCopyLink = () => {
+    if (!copyRecord) return;
+    const url = qaDeepLinkUrl(copyRecord.id);
+    const cardKey = qaShortId(copyRecord.id);
+    const copyFailed = () => toast.error(t('common.copyFailed'), cardLinkCopyFailure(url, cardKey, copyRecord.title));
+    void copyCardLink(url, cardKey, copyRecord.title).then(ok => {
+      if (ok) toast.success(t('qa.copyLinkSuccess'));
+      else copyFailed();
+    }).catch(copyFailed);
+  };
   return <div ref={focus} role="dialog" aria-modal={mode === 'modal' || undefined} aria-labelledby={titleId} hidden={suspended}
     className={suspended ? 'hidden' : mode === 'page' ? 'flex min-h-0 w-full flex-1 flex-col bg-card' : mode === 'side' ? 'fixed bottom-0 right-0 z-50 flex w-[min(960px,100vw)] flex-col border-l border-border bg-card shadow-xl' : 'fixed inset-0 z-50 flex items-start justify-center bg-black/50 md:pt-6'}
     style={mode === 'page' ? undefined : { top: `calc(var(--livo-viewport-top, 0px) + ${top}px)`, height: `calc(var(--livo-viewport-height, 100dvh) - ${top}px)`, bottom: 'auto' }}
@@ -39,7 +49,12 @@ export default function QaRecordView({ title, creating = false, busy, suspended 
         <h2 id={titleId} className="min-w-0 truncate text-sm font-semibold">{title}</h2>
         <div className="flex shrink-0 items-center gap-0.5">
           {!creating && !isMobile && <RecordViewModeButtons value={taskDisplayMode} onChange={value => { if (!busy && !hasQaNavigationGuard()) setTaskDisplayMode(value); }} disabled={busy} />}
-          {!creating && <button type="button" className="inline-flex min-h-11 min-w-11 items-center justify-center rounded p-1.5 text-muted-foreground hover:bg-accent sm:min-h-8 sm:min-w-8" aria-label={t('task.copyLink')} title={t('task.copyLink')} disabled={!copyRecord} onClick={async () => { if (!copyRecord) return; const url = qaDeepLinkUrl(copyRecord.id); if (await copyCardLink(url, `${qaShortId(copyRecord.id)} · ${copyRecord.title}`)) toast.success(t('qa.copyLinkSuccess')); else toast.error(t('common.copyFailed'), { description: url }); }}><Link2 size={15} aria-hidden="true" /></button>}
+          {!creating && (
+            <button type="button" className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded p-1.5 text-muted-foreground hover:bg-accent disabled:opacity-50 sm:min-h-8 sm:min-w-8" aria-label={t('task.copyLink')} title={t('task.copyLink')} disabled={!copyRecord} onClick={handleCopyLink}>
+              <Link2 size={15} aria-hidden="true" />
+              {!isMobile && <span className="hidden whitespace-nowrap text-xs xl:inline">{t('task.copyLink')}</span>}
+            </button>
+          )}
           <button type="button" className="inline-flex min-h-11 min-w-11 items-center justify-center rounded p-1.5 text-muted-foreground hover:bg-accent disabled:opacity-50 sm:min-h-8 sm:min-w-8" disabled={busy} aria-label={t('common.close')} title={t('common.close')} onClick={close}><X size={16} aria-hidden="true" /></button>
         </div>
       </header>

@@ -23,6 +23,7 @@ export interface TaskUnfurlActions {
   /** Uses the same actor's canonical QA read; never an administrative issue lookup. */
   qaCard?(actor: Row, issueId: string): Promise<QaUnfurlCard | undefined>;
   groupDm?(channelId: string): GroupDmUnfurlActions | undefined;
+  titleConsent?: ReturnType<typeof createTitleConsent>;
   slack(method: string, body: Row): Promise<Row>;
 }
 type RecordReference = { kind: 'task' | 'qa'; id: string };
@@ -205,7 +206,7 @@ async function groupDmMembers(group: GroupDmUnfurlActions, team: string): Promis
   return [...members].sort();
 }
 
-async function groupDmTitle(actions: TaskUnfurlActions, actor: Row, reference: RecordReference) {
+async function readableTitle(actions: TaskUnfurlActions, actor: Row, reference: RecordReference) {
   if (reference.kind === 'qa') {
     const card = await actions.qaCard?.(actor, reference.id);
     if (!card || card.issue.id !== reference.id || card.issue.projectId !== card.project.id ||
@@ -220,16 +221,129 @@ async function groupDmTitle(actions: TaskUnfurlActions, actor: Row, reference: R
   return { id: card.task.id, projectId: card.project.id, title: card.task.title };
 }
 
+function titleAttachment(url: string, value: string) {
+  const href = new URL(url).toString().replace(/\|/g, '%7C');
+  const title = fitText(mrkdwnLine(value, 300).replace(/\|/g, '｜'), 2995 - href.length);
+  return {
+    fallback: title,
+    blocks: [{ type: 'section', text: { type: 'mrkdwn', verbatim: true, text: '<' + href + '|' + title + '>' } }],
+  };
+}
+
+const SHARE_TITLES = 'livo_confirm_card_titles';
+const CONSENT_MS = 10 * 60 * 1000;
+
+/** The button authorizes only the titles shown privately, on the original message.
+ * Recompute the proof with fresh, sender-scoped reads when the button is pressed. */
+export function createTitleConsent(secret: string | undefined, workspace: string, actor: TaskUnfurlActions['actor']) {
+  if (!secret || !workspace) return;
+  const encoder = new TextEncoder();
+  return {
+    actor,
+    async proof(data: unknown[]) {
+      const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const input = JSON.stringify([SHARE_TITLES, workspace, ...data]);
+      const bytes = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(input)));
+      return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    },
+  };
+}
+
+export function isTitleConsentAction(payload: Row): boolean {
+  return payload?.type === 'block_actions' && payload.actions?.[0]?.action_id === SHARE_TITLES;
+}
+
+type TitleRequest = { team: string; user: string; channel: string; ts: string; urls: string[]; expires: number };
+
+async function authorizedTitles(actions: TaskUnfurlActions, request: TitleRequest) {
+  const { team, user, channel, ts, urls, expires } = request;
+  const consent = actions.titleConsent;
+  if (!consent || !Array.isArray(urls) || !urls.length || urls.length > 5 ||
+    [team, user, channel, ts].some(value => typeof value !== 'string') ||
+    !Number.isSafeInteger(expires) || expires < Date.now() || expires > Date.now() + CONSENT_MS ||
+    !/^T[A-Z0-9]+$/.test(team) || !SLACK_USER_ID.test(user) || !/^[CGD][A-Z0-9]+$/.test(channel) ||
+    channel === 'COMPOSER' || !/^\d{1,20}\.\d{1,10}$/.test(ts)) return;
+  const actor = await consent.actor({ team_id: team, user_id: user });
+  if (!actor?.id || actor.team !== team || actor.slack_user !== user) return;
+  const unfurls: Record<string, ReturnType<typeof titleAttachment>> = {};
+  const cards = [];
+  for (const url of new Set(urls)) {
+    const reference = recordFromUnfurlUrl(url, actions.appUrl);
+    if (!reference) return;
+    const card = await readableTitle(actions, actor, reference);
+    if (!card) continue;
+    unfurls[url] = titleAttachment(url, card.title);
+    cards.push([url, card.id, card.projectId, card.title]);
+  }
+  if (!cards.length) return;
+  const proof = await consent.proof([team, user, actor.id, channel, ts, expires, cards]);
+  const config = await actions.config();
+  if (config?.enabled !== true || config.teamId !== team || config.previewMode !== 'internal_channels') return;
+  return { unfurls, proof, locale: String(actor.locale || '') };
+}
+
+/** user_auth_blocks is private to the poster. It never attaches a title to the message. */
+async function offerTitleConsent(actions: TaskUnfurlActions, team: string, event: Row, links: UnfurlLink[]): Promise<Row> {
+  if (!actions.titleConsent || event.bot_id || event.is_unfurl_refresh) return {};
+  const request: TitleRequest = { team, user: event.user, channel: event.channel, ts: event.message_ts,
+    urls: links.map(link => link.url), expires: Date.now() + CONSENT_MS };
+  const allowed = await authorizedTitles(actions, request);
+  if (!allowed) return {};
+  // Slack limits button values to 2,000 characters. Omit the configured base
+  // from each URL, retaining the exact posted spelling in the signed proof.
+  const base = actions.appUrl.replace(/\/+$/, '');
+  const urls = Object.keys(allowed.unfurls).map(url => url.startsWith(base) ? url.slice(base.length) : url);
+  const value = JSON.stringify({ ...request, urls, proof: allowed.proof });
+  if (value.length > 2000) return {};
+  const [question, button] = /^en/i.test(allowed.locale)
+    ? ['Share these titles with everyone in this conversation, including anyone without card access?', 'Share titles']
+    : /^zh[-_](CN|Hans)/i.test(allowed.locale)
+      ? ['要让此对话中的所有人看到以下标题吗？包括没有卡片权限的成员。', '分享标题']
+      : ['要讓這個對話裡的所有人看到以下標題嗎？包括沒有卡片權限的成員。', '分享標題'];
+  await actions.slack('chat.unfurl', { channel: request.channel, ts: request.ts,
+    user_auth_message: question, user_auth_blocks: [
+      { type: 'section', text: { type: 'plain_text', text: question } },
+      ...Object.values(allowed.unfurls).map(item => ({ type: 'section', text: { type: 'plain_text', text: item.fallback } })),
+      { type: 'actions', elements: [{ type: 'button', action_id: SHARE_TITLES, value, text: { type: 'plain_text', text: button } }] },
+    ] });
+  return {};
+}
+
+export async function confirmSharedTitles(payload: Row, actions?: TaskUnfurlActions): Promise<void> {
+  if (!actions?.titleConsent || !isTitleConsentAction(payload) || payload.actions.length !== 1) return;
+  const action = payload.actions[0];
+  if (action.type !== 'button' || typeof action.value !== 'string' || action.value.length > 2000) return;
+  let request: TitleRequest & { proof: string };
+  try { request = JSON.parse(action.value); } catch { return; }
+  if (!request || typeof request.proof !== 'string' || !/^[a-f0-9]{64}$/.test(request.proof) || request.team !== payload.team?.id ||
+    request.user !== payload.user?.id || request.channel !== (payload.channel?.id || payload.container?.channel_id)) return;
+  if (!Array.isArray(request.urls) || request.urls.some(url => typeof url !== 'string')) return;
+  const base = actions.appUrl.replace(/\/+$/, '');
+  request.urls = request.urls.map(url => /^[/?]/.test(url) ? base + url : url);
+  const allowed = await authorizedTitles(actions, request);
+  if (!allowed || Date.now() > request.expires) return;
+  let difference = 0;
+  for (let i = 0; i < allowed.proof.length; i++) difference |= allowed.proof.charCodeAt(i) ^ request.proof.charCodeAt(i);
+  if (difference !== 0) return;
+  await actions.slack('chat.unfurl', { channel: request.channel, ts: request.ts, unfurls: allowed.unfurls });
+}
+
 async function handleGroupDmUnfurl(actions: TaskUnfurlActions, group: GroupDmUnfurlActions,
-  event: Row, team: string, links: UnfurlLink[]): Promise<Row> {
+  event: Row, team: string, links: UnfurlLink[], offer: () => Promise<Row>): Promise<Row> {
   const [reader, bot] = await Promise.all([group.slack('auth.test', {}), actions.slack('auth.test', {})]);
   if (reader.ok !== true || bot.ok !== true || reader.team_id !== team || bot.team_id !== team ||
     !SLACK_USER_ID.test(reader.user_id || '') || !SLACK_USER_ID.test(bot.user_id || '') ||
     !/^B[A-Z0-9]+$/.test(bot.bot_id || '') ||
     (reader.bot_id !== undefined && (reader.bot_id !== bot.bot_id || reader.user_id !== bot.user_id)) ||
     event.user === bot.user_id) return {};
-  const members = await groupDmMembers(group, team);
-  if (!members?.includes(event.user) || !members.includes(reader.user_id)) return {};
+  // Private channels and group DMs share Slack ID formats. An inaccessible
+  // conversation can only receive a private consent prompt, never an automatic title.
+  const members = await groupDmMembers(group, team).catch((error: unknown): undefined => {
+    if (!isConversationAccessError(error)) throw error;
+    return undefined;
+  });
+  if (!members) return offer();
+  if (!members.includes(event.user) || !members.includes(reader.user_id)) return {};
 
   const recipients = members.filter(user => user !== bot.user_id);
   const resolved = await Promise.all(recipients.map(user => group.actor({ user_id: user, team_id: team })));
@@ -238,7 +352,7 @@ async function handleGroupDmUnfurl(actions: TaskUnfurlActions, group: GroupDmUnf
   for (const [index, user] of recipients.entries()) {
     const actor = resolved[index];
     if (!actor || actor.team !== team || actor.slack_user !== user || typeof actor.id !== 'string' ||
-      !actor.id || memberIds.has(actor.id)) return {};
+      !actor.id || memberIds.has(actor.id)) return offer();
     actors.set(user, actor);
     memberIds.add(actor.id);
   }
@@ -249,20 +363,15 @@ async function handleGroupDmUnfurl(actions: TaskUnfurlActions, group: GroupDmUnf
   for (const link of links) {
     if (seen.has(link.url)) continue;
     seen.add(link.url);
-    const card = await groupDmTitle(actions, sender, link.reference);
+    const card = await readableTitle(actions, sender, link.reference);
     if (!card) continue;
     const subject = { kind: link.reference.kind, id: card.id };
     const reads = await Promise.all(recipients.filter(user => user !== event.user)
-      .map(user => groupDmTitle(actions, actors.get(user)!, subject)));
+      .map(user => readableTitle(actions, actors.get(user)!, subject)));
     if (reads.some(read => !read || read.id !== card.id || read.projectId !== card.projectId || read.title !== card.title)) continue;
-    const href = new URL(link.url).toString().replace(/\|/g, '%7C');
-    const title = fitText(mrkdwnLine(card.title, 300).replace(/\|/g, '｜'), 2995 - href.length);
-    unfurls[link.url] = {
-      fallback: title,
-      blocks: [{ type: 'section', text: { type: 'mrkdwn', verbatim: true, text: '<' + href + '|' + title + '>' } }],
-    };
+    unfurls[link.url] = titleAttachment(link.url, card.title);
   }
-  if (!Object.keys(unfurls).length) return {};
+  if (!Object.keys(unfurls).length) return offer();
   const [freshConfig, freshMembers] = await Promise.all([actions.config(), groupDmMembers(group, team)]);
   if (freshConfig?.enabled !== true || freshConfig.teamId !== team || actions.groupDm?.(event.channel)?.channelId !== event.channel ||
     !freshMembers || freshMembers.length !== members.length || !freshMembers.every((id, index) => id === members[index])) return {};
@@ -275,21 +384,32 @@ function isOrdinarySlackChannel(channel: Row | undefined, id: string): channel i
     (channel.is_channel === true || channel.is_group === true);
 }
 
+function isConversationAccessError(error: unknown): boolean {
+  const code = error instanceof Error && 'slackError' in error ? error.slackError : undefined;
+  return code === 'channel_not_found' || code === 'not_in_channel' || code === 'missing_scope';
+}
+
 /** Posted links may be unfurled to a configured channel audience or a group DM
  * whose current participants can all read the card. */
 export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions,
   queueGroupPreview?: (work: Promise<Row>) => void): Promise<Row> {
   if (!actions || !isTaskUnfurlPayload(payload)) return {};
   const event = payload.event, team = payload.team_id;
-  if ((event.source !== undefined && event.source !== 'conversations_history') || !SLACK_CONVERSATION_ID.test(event.channel || '') ||
-    !/^\d{1,20}\.\d{1,10}$/.test(event.message_ts || '') || !/^T[A-Z0-9]+$/.test(team || '') ||
-    !/^[UW][A-Z0-9]+$/.test(event.user || '') || !Array.isArray(event.links)) return {};
+  if ((event.source !== undefined && event.source !== 'conversations_history') ||
+    typeof event.channel !== 'string' || !/^[CGD][A-Z0-9]+$/.test(event.channel) || event.channel === 'COMPOSER' ||
+    typeof event.message_ts !== 'string' || !/^\d{1,20}\.\d{1,10}$/.test(event.message_ts) ||
+    typeof team !== 'string' || !/^T[A-Z0-9]+$/.test(team) ||
+    typeof event.user !== 'string' || !SLACK_USER_ID.test(event.user) || !Array.isArray(event.links) ||
+    [payload.context_team_id, event.user_team].some(id => id !== undefined && id !== team)) return {};
   const links: UnfurlLink[] = event.links.slice(0, 5).map((link: Row) => ({ url: link?.url, reference: recordFromUnfurlUrl(link?.url, actions.appUrl) }))
     .filter((link: { url: unknown; reference?: RecordReference }): link is UnfurlLink =>
       typeof link.url === 'string' && !!link.reference);
   if (!links.length) return {};
   const config = await actions.config();
   if (config?.enabled !== true || config.teamId !== team) return {};
+  const offer = async () => config.previewMode === 'internal_channels'
+    ? offerTitleConsent(actions, team, event, links) : {};
+  if (event.channel.startsWith('D')) return offer();
   const group = actions.groupDm?.(event.channel);
   const allowsChannelPreview = config.previewMode === 'internal_channels' || links.some(({ reference }) => {
     const routes = reference.kind === 'qa' ? config.qaRoutes : config.routes;
@@ -300,18 +420,17 @@ export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions
   // eligible channel previews keep their route and delivery behavior.
   const channel = allowsChannelPreview ? (await actions.slack('conversations.info', { channel: event.channel })
     .catch((error: unknown): undefined => {
-      const code = error instanceof Error && 'slackError' in error ? error.slackError : undefined;
-      if (!group || (code !== 'channel_not_found' && code !== 'not_in_channel' && code !== 'missing_scope')) throw error;
+      if (!isConversationAccessError(error)) throw error;
       return undefined;
     }))?.channel : undefined;
   if (!isOrdinarySlackChannel(channel, event.channel)) {
-    if (!group || group.channelId !== event.channel) return {};
-    const work = handleGroupDmUnfurl(actions, group, event, team, links);
+    if (!group || group.channelId !== event.channel || channel?.is_im === true) return offer();
+    const work = handleGroupDmUnfurl(actions, group, event, team, links, offer);
     if (!queueGroupPreview) return work;
     queueGroupPreview(work);
     return {};
   }
-  if (channel.is_member !== true) return {};
+  if (channel.is_member !== true) return offer();
   const actor = await actions.actor({ ...payload, user_id: event.user, team_id: team });
   if (!actor || actor.team !== team || actor.slack_user !== event.user) return {};
   const cards: Array<{ url: string; kind: RecordReference['kind']; project: Row; attachment: Row }> = [];
@@ -336,7 +455,7 @@ export async function handleTaskUnfurl(payload: Row, actions?: TaskUnfurlActions
           [previewField('專案', card.project.name), previewField('狀態', card.status.name)], fallback, card.task.task_key) });
     }
   }
-  if (!cards.length) return {};
+  if (!cards.length) return offer();
   const freshConfig = await actions.config();
   if (freshConfig?.enabled !== true || freshConfig.teamId !== team) return {};
   // A channel can become shared while its cards are being read. Recheck any

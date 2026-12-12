@@ -26,6 +26,7 @@ import { QA_SEVERITIES, type QaCommand, type QaCoordination, type QaDetail, type
 import type { QaWorkflow } from '@/lib/qa/workflow';
 import { qaId } from '@/lib/qa/client';
 import { hasQaNavigationGuard, type QaCreateIntent } from '@/lib/qa/navigationGuard';
+import { viewParams } from '@/lib/viewUrl';
 import { QaSelect, qaButton } from './QaFields';
 import QaIssueDetail, { QaFailure } from './QaIssueDetail';
 import type { QaActionDefaults } from '@/lib/qa/boardInteraction';
@@ -61,7 +62,16 @@ function QaWorkspaceContent({ mine }: { mine: boolean }) {
   const scope = useProjectScope();
   const filterPeople = useQaFilterPeople(client, selectedProjectId ? [selectedProjectId]
     : allProjects.filter(project => !scope.projectIds || scope.projectIds.has(project.id)).map(project => project.id), baseActor.id);
-  const [issueId, setIssueId] = useState(() => new URLSearchParams(window.location.search).get('qa') || '');
+  const [issueId, setIssueId] = useState(() => viewParams().get('qa') || '');
+  useEffect(() => {
+    if (!issueId || selectedTask || hasQaNavigationGuard()) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('qa') !== issueId || url.searchParams.has('task')) return;
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set('qa', issueId);
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
+  }, [issueId, selectedTask]);
   const [creating, setCreating] = useState(false);
   const background = useRef<HTMLDivElement>(null);
   // A visit token changes even across A -> B -> A, including actor/permission changes.
@@ -203,7 +213,7 @@ function QaWorkspaceContent({ mine }: { mine: boolean }) {
     if (previousProject.current !== selectedProjectId) { previousProject.current = selectedProjectId; setOffset(0); openIssue(''); }
   }, [selectedProjectId, openIssue]);
   useEffect(() => {
-    const pop = () => { if (creatingRef.current || hasQaNavigationGuard()) return; setIssueId(new URLSearchParams(window.location.search).get('qa') || ''); setCreating(false); setInitialAction(undefined); setInitialDefaults(undefined); };
+    const pop = () => { if (creatingRef.current || hasQaNavigationGuard()) return; setIssueId(viewParams().get('qa') || ''); setCreating(false); setInitialAction(undefined); setInitialDefaults(undefined); };
     const createFromToolbar = (event?: Event) => {
       const intent = event instanceof CustomEvent ? event.detail as QaCreateIntent | undefined : undefined;
       if (intent) intent.handled = true;

@@ -71,13 +71,14 @@ describe('created task links', () => {
     expect(screen.getByRole('link', { name: 'task.viewCreatedTask EX-99' })).toBeInTheDocument();
   });
 
-  it('shows a manually copyable URL when the HTTP fallback is refused', async () => {
+  it('shows a manually copyable title and URL when the HTTP fallback is refused', async () => {
     execCopy.mockReturnValue(false);
     await notifyCreated();
     fireEvent.click(screen.getByRole('button', { name: 'task.copyLink' }));
 
     await waitFor(() => expect(screen.getByText('common.copyFailed')).toBeInTheDocument());
-    expect(screen.getByText(`${window.location.origin}/?task=saved-task-id`)).toBeInTheDocument();
+    expect(screen.getByText(`${savedTask.taskKey} · ${savedTask.title} ${window.location.origin}/?task=saved-task-id`))
+      .toHaveClass('select-text', 'whitespace-pre-wrap');
     expect(screen.getByRole('link', { name: 'task.viewCreatedTask EX-99' })).toBeInTheDocument();
   });
 });

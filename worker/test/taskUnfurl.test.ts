@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { runQuery } from '../src/db';
 import { createCloudTaskUnfurlActions } from '../src/taskUnfurl';
 import { createCloudQaSlackActions } from '../src/qaSlack';
-import { handleTaskUnfurl } from '../src/slackTaskUnfurl';
+import { confirmSharedTitles, handleTaskUnfurl } from '../src/slackTaskUnfurl';
 import type { AuthCtx, Env } from '../src/env';
 
 type Row = Record<string, any>;
@@ -118,5 +118,72 @@ describe('cloud task preview authority (real SQLite)', () => {
     });
     await handleTaskUnfurl({ type: 'event_callback', team_id: 'TEXAMPLE', event: { type: 'link_shared', source: 'conversations_history', user: 'UEXAMPLE', channel: 'CEXAMPLE', message_ts: '1234567890.123456', links: [{ url: 'https://app.example.com/demo/?task=EX-12' }] } }, createCloudTaskUnfurlActions(env, 'ws-a', context, async () => actor()));
     expect(writes).toHaveLength(1); expect(JSON.stringify(writes)).toContain('Example card');
+  });
+  it('shares only the title on the original DM post after the still-authorized sender confirms', async () => {
+    saveRoute();
+    const settings = { ...env, SLACK_SIGNING_SECRET: 'synthetic-slack-signing-secret' };
+    const writes: Row[] = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/auth.test') return Response.json({ ok: true, team_id: 'TEXAMPLE' });
+      if (url.pathname === '/api/users.info' && url.searchParams.get('user') === 'UEXAMPLE') {
+        return Response.json({ ok: true, user: {
+          id: 'UEXAMPLE', team_id: 'TEXAMPLE', locale: 'en-US', profile: { email: 'alex@example.com' },
+        } });
+      }
+      if (url.pathname === '/api/chat.unfurl') {
+        writes.push(JSON.parse(String(init?.body)));
+        return Response.json({ ok: true });
+      }
+      throw new Error('unexpected_network');
+    });
+    const qa = createCloudQaSlackActions(settings, 'ws-a', context);
+    const previews = createCloudTaskUnfurlActions(settings, 'ws-a', context, qa.actor, qa);
+    const url = 'https://app.example.com/demo/?task=EX-12';
+    const channel = 'DINDIVIDUAL';
+    const ts = '1234567890.123456';
+    const posted = { type: 'event_callback', team_id: 'TEXAMPLE', event: {
+      type: 'link_shared', source: 'conversations_history', user: 'UEXAMPLE',
+      channel, message_ts: ts, links: [{ url }],
+    } };
+
+    await handleTaskUnfurl(posted, previews);
+    expect(writes).toHaveLength(0);
+    db.prepare("UPDATE system_settings SET value=? WHERE workspace_id='ws-a' AND key='slack_delivery'")
+      .run(JSON.stringify({ ...route, previewMode: 'internal_channels' }));
+    await handleTaskUnfurl(posted, previews);
+    expect(writes).toHaveLength(1);
+    const [prompt] = writes;
+    expect(prompt).toMatchObject({
+      channel, ts, user_auth_message: expect.any(String),
+      user_auth_blocks: expect.arrayContaining([{ type: 'section', text: { type: 'plain_text', text: 'Example card' } }]),
+    });
+    expect(prompt).not.toHaveProperty('unfurls');
+    const button = prompt.user_auth_blocks.flatMap((block: Row) => block.elements ?? [])
+      .find((element: Row) => element.action_id === 'livo_confirm_card_titles');
+    expect(button).toMatchObject({ type: 'button', value: expect.any(String) });
+    const click = {
+      type: 'block_actions', team: { id: 'TEXAMPLE' }, user: { id: 'UEXAMPLE' },
+      channel: { id: channel }, actions: [button],
+    };
+    await confirmSharedTitles({ ...click, user: { id: 'UOTHER' } }, previews);
+    await confirmSharedTitles({ ...click, channel: { id: 'DOTHER' } }, previews);
+    const movedButton = { ...button, value: JSON.stringify({ ...JSON.parse(button.value), ts: '1234567890.123457' }) };
+    await confirmSharedTitles({ ...click, actions: [movedButton] }, previews);
+    expect(writes).toHaveLength(1);
+    db.exec("UPDATE members SET is_active=0 WHERE workspace_id='ws-a' AND id='member-a'");
+    await confirmSharedTitles(click, previews);
+    expect(writes).toHaveLength(1);
+    db.exec("UPDATE members SET is_active=1 WHERE workspace_id='ws-a' AND id='member-a'");
+    await confirmSharedTitles(click, previews);
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual({
+      channel, ts, unfurls: {
+        [url]: {
+          fallback: 'Example card',
+          blocks: [{ type: 'section', text: { type: 'mrkdwn', verbatim: true, text: `<${url}|Example card>` } }],
+        },
+      },
+    });
   });
 });

@@ -1,4 +1,5 @@
 // Transport only. Node 22 built-ins; never log URLs, tokens, envelopes or payloads.
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 export function startRelay({ token, secret, anonKey = '', upstream = 'http://kong:8000/functions/v1/slack-interact',
@@ -10,8 +11,19 @@ export function startRelay({ token, secret, anonKey = '', upstream = 'http://kon
   const pending = new Map();
   const headers = { 'Content-Type': 'application/json', 'x-livo-slack-secret': secret,
     ...(anonKey ? { Authorization: `Bearer ${anonKey}` } : {}) };
-  async function forward(envelope) {
-    const res = await fetchImpl(upstream, { method: 'POST', headers, body: JSON.stringify(envelope), signal: AbortSignal.timeout(30000) });
+  const post = envelope => fetchImpl(upstream, { method: 'POST', headers, body: JSON.stringify(envelope), signal: AbortSignal.timeout(30000) });
+  async function forward(envelope, retryPreview = false) {
+    let res = await post(envelope);
+    if (retryPreview) {
+      for (const retryDelay of [250, 1000]) {
+        // Retry only an explicit upstream rejection. A timeout may have already reached Slack.
+        if (res.status !== 429 && res.status !== 503) break;
+        await res.body?.cancel();
+        await delay(retryDelay);
+        if (stopped) return {};
+        res = await post(envelope);
+      }
+    }
     if (!res.ok) throw new Error('Upstream unavailable');
     return res.json();
   }
@@ -33,21 +45,28 @@ export function startRelay({ token, secret, anonKey = '', upstream = 'http://kon
       if (ws.readyState === 1) ws.send(JSON.stringify({ envelope_id: envelope.envelope_id,
         ...(envelope.accepts_response_payload && payload ? { payload } : {}) }));
     };
-    const durableEvent = envelope.type === 'events_api';
-    const deadline = durableEvent ? undefined : setTimeout(() => ack(), ackMs);
-    if (!envelope.accepts_response_payload && !durableEvent) ack();
+    const previewEvent = envelope.type === 'events_api' && envelope.payload?.type === 'event_callback'
+      && envelope.payload.event?.type === 'link_shared';
+    const durableEvent = envelope.type === 'events_api' && !previewEvent;
+    const deadline = durableEvent || previewEvent ? undefined : setTimeout(() => ack(), ackMs);
+    if (previewEvent || (!envelope.accepts_response_payload && !durableEvent)) ack();
+    // Slack can redeliver the same preview in a new envelope.
+    const eventId = envelope.payload?.event_id;
+    const key = previewEvent && typeof eventId === 'string' && eventId
+      ? `preview:${eventId}` : `envelope:${envelope.envelope_id}`;
     try {
       if (!['slash_commands', 'interactive', 'events_api'].includes(envelope.type)) { ack(); return; }
       const now = Date.now();
-      for (const [key, entry] of pending) if (now - entry.at > 300000) pending.delete(key);
-      let entry = pending.get(envelope.envelope_id);
+      for (const [pendingKey, entry] of pending) if (now - entry.at > 300000) pending.delete(pendingKey);
+      let entry = pending.get(key);
+      if (entry && previewEvent) return;
       if (!entry) {
         if (pending.size >= 5000) pending.delete(pending.keys().next().value);
-        entry = { at: now, work: forward({ envelope_id: envelope.envelope_id, payload: envelope.payload }) };
-        pending.set(envelope.envelope_id, entry);
+        entry = { at: now, work: forward({ envelope_id: envelope.envelope_id, payload: envelope.payload }, previewEvent) };
+        pending.set(key, entry);
       }
       ack(await entry.work);
-    } catch { pending.delete(envelope.envelope_id); if (!durableEvent) ack(); log('Slack relay upstream unavailable'); }
+    } catch { if (!previewEvent) pending.delete(key); if (!durableEvent) ack(); log('Slack relay upstream unavailable'); }
     finally { clearTimeout(deadline); }
   }
   async function connect() {

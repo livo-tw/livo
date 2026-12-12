@@ -209,6 +209,14 @@ describe('QA navigation preserves pending work', () => {
 
 
 describe('QA open detail external refresh preserves drafts', () => {
+  it('keeps only the active issue in the address bar for sharing', async () => {
+    window.history.replaceState({ idx: 2 }, '', '/?utm_source=example&qa=existing-bug#old-section');
+    render(<QaWorkspace />);
+    await screen.findByRole('heading', { name: input.title, level: 1 });
+    expect(window.location.search + window.location.hash).toBe('?qa=existing-bug');
+    expect(window.history.state).toEqual({ idx: 2 });
+  });
+
   it('refreshes the already open issue after focus without dismissing it', async () => {
     window.history.replaceState({}, '', '/?qa=existing-bug'); render(<QaWorkspace />);
     await screen.findByRole('heading', { name: input.title, level: 1 });

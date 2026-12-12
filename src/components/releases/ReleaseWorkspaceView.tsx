@@ -9,6 +9,7 @@ import { useDeploymentEnvironments } from '@/context/DeploymentEnvironmentContex
 import { useQa } from '@/hooks/useQa';
 import { randomUUID } from '@/lib/generateId';
 import { createReleaseClient } from '@/lib/releases/client';
+import { viewParams } from '@/lib/viewUrl';
 import type { ReleaseBatch, ReleasePage, ReleaseQaSource } from '@/lib/releases/core';
 import { groupProjectsByLine } from '@/lib/projectGroups';
 import { hasReleaseNavigationGuard } from './navigation';
@@ -34,7 +35,7 @@ function ReleaseWorkspaceContent({ actorId, role }: { actorId: string; role: str
   } }), []);
   const resources = { projects: allProjects, productLines, users, tasks: allTasks, environments: environments.values, environmentsReady: environments.ready };
   const canManage = role === 'admin' || role === 'super_admin';
-  const [batchId, setBatchId] = useState(() => new URLSearchParams(window.location.search).get('release') ?? ''), [creating, setCreating] = useState(false);
+  const [batchId, setBatchId] = useState(() => viewParams().get('release') ?? ''), [creating, setCreating] = useState(false);
   const [batch, setBatch] = useState<ReleaseBatch | null>(null), [page, setPage] = useState(0), [list, setList] = useState<ReleasePage | null>(null);
   const [projectId, setProjectId] = useState(''), [draftSearch, setDraftSearch] = useState(''), [search, setSearch] = useState(''), [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false), [error, setError] = useState<unknown>(null);
@@ -44,7 +45,7 @@ function ReleaseWorkspaceContent({ actorId, role }: { actorId: string; role: str
     window.history.replaceState({}, '', url.toString()); setBatchId(id); setCreating(false); setBatch(null); setError(null);
   }, []);
   useEffect(() => {
-    const pop = () => { if (!hasReleaseNavigationGuard()) { setBatch(null); setBatchId(new URLSearchParams(window.location.search).get('release') ?? ''); setCreating(false); } };
+    const pop = () => { if (!hasReleaseNavigationGuard()) { setBatch(null); setBatchId(viewParams().get('release') ?? ''); setCreating(false); } };
     window.addEventListener('popstate', pop); return () => window.removeEventListener('popstate', pop);
   }, []);
   useEffect(() => {

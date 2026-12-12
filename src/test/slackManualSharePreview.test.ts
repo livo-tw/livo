@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { handleTaskUnfurl, type TaskUnfurlActions } from '../lib/slackTaskUnfurl';
+import { confirmSharedTitles, createTitleConsent, handleTaskUnfurl, type TaskUnfurlActions } from '../lib/slackTaskUnfurl';
+import { handleInteraction, type Actions } from '../../docker/volumes/functions/slack-interact/handler';
 
 type Row = Record<string, any>;
 const appUrl = 'https://app.example.com';
@@ -25,6 +26,131 @@ function fixture() {
   const unfurls = () => slack.mock.calls.filter(([method]) => method === 'chat.unfurl').map(([, body]) => body!.unfurls);
   return { channel, config, payload, actions, slack, unfurls };
 }
+
+function consentFixture(channel = 'DPRIVATE') {
+  const f = fixture();
+  f.payload.event.channel = channel;
+  const verified = vi.fn(async () => ({ id: 'member-example', team: 'TEXAMPLE', slack_user: 'UEXAMPLE' }));
+  const actions: TaskUnfurlActions = {
+    ...f.actions,
+    titleConsent: createTitleConsent('test-signing-key-for-example-workspace', 'example', verified),
+  };
+  const prompts = () => f.slack.mock.calls.filter(([, body]) => body?.user_auth_blocks).map(([, body]) => body!);
+  const click = () => ({
+    type: 'block_actions', team: { id: f.payload.team_id }, user: { id: f.payload.event.user },
+    channel: { id: channel }, actions: [prompts()[0].user_auth_blocks.at(-1).elements[0]],
+  });
+  const published = () => f.unfurls().filter(Boolean);
+  return { ...f, actions, verified, prompts, click, published };
+}
+
+describe('consent for links pasted from the address bar', () => {
+  it.each(['DPRIVATE', 'CPRIVATE', 'GPRIVATE'])('asks only the poster before attaching titles in %s', async channel => {
+    const f = consentFixture(channel);
+    if (!channel.startsWith('D')) f.slack.mockRejectedValueOnce(Object.assign(new Error(), { slackError: 'channel_not_found' }));
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.prompts()).toHaveLength(1);
+    expect(f.prompts()[0]).not.toHaveProperty('unfurls');
+    expect(f.published()).toEqual([]);
+    expect(f.actions.actor).not.toHaveBeenCalled();
+    expect(f.verified).toHaveBeenCalledWith({ user_id: 'UEXAMPLE', team_id: 'TEXAMPLE' });
+    const pending: Promise<unknown>[] = [];
+    const adapter = { taskUnfurl: f.actions, background: (work: Promise<unknown>) => { pending.push(work); } } as Actions;
+    await handleInteraction(f.click(), 'example-envelope', adapter);
+    await Promise.all(pending);
+    expect(f.published()).toHaveLength(1);
+    expect(f.slack.mock.calls.at(-1)).toEqual(['chat.unfurl', {
+      channel, ts: f.payload.event.message_ts, unfurls: {
+        [taskUrl]: { fallback: 'Safe &lt;title&gt; ｜ &lt;!channel&gt;', blocks: [expect.objectContaining({ type: 'section' })] },
+        [qaUrl]: { fallback: 'Example Bug', blocks: [expect.objectContaining({ type: 'section' })] },
+      },
+    }]);
+    const result = JSON.stringify(f.published());
+    expect(result).toContain('<' + qaUrl + '|Example Bug>');
+    expect(result).not.toMatch(/Ready|Example project|<!channel>|user_auth_blocks|actions|fields/);
+  });
+
+  it('keeps a private channel eligible for a prompt after both channel and group lookups report no access', async () => {
+    const f = consentFixture('CUNKNOWN');
+    const missing = Object.assign(new Error(), { slackError: 'channel_not_found' });
+    f.slack.mockRejectedValueOnce(missing).mockResolvedValueOnce({ ok: true, team_id: 'TEXAMPLE', user_id: 'UBOT', bot_id: 'BBOT' });
+    f.actions.groupDm = channelId => ({
+      channelId, actor: vi.fn(), slack: vi.fn().mockResolvedValueOnce({ ok: true, team_id: 'TEXAMPLE', user_id: 'UREADER' })
+        .mockRejectedValueOnce(missing),
+    });
+    const pending: Promise<unknown>[] = [];
+    await handleTaskUnfurl(f.payload, f.actions, work => pending.push(work));
+    await Promise.all(pending);
+    expect(f.prompts()).toHaveLength(1);
+    expect(f.published()).toEqual([]);
+  });
+
+  it('offers only a private prompt when Slack cannot confirm the channel audience', async () => {
+    const f = consentFixture('CEXAMPLE');
+    f.channel.is_shared = true;
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.prompts()).toHaveLength(1);
+    expect(f.published()).toEqual([]);
+  });
+
+  it('preserves exact links with a long app path and a mix of IDs and card keys', async () => {
+    const f = consentFixture();
+    const base = appUrl + '/' + 'a'.repeat(1800);
+    f.actions.appUrl = base + '/';
+    const urls = [base + '/?task=task-example', base + '/?task=EX-12', base + '/?qa=' + qaId];
+    f.payload.event.links = urls.map(url => ({ url }));
+    await handleTaskUnfurl(f.payload, f.actions);
+    const click = f.click();
+    expect(click.actions[0].value.length).toBeLessThanOrEqual(2000);
+    await confirmSharedTitles(click, f.actions);
+    expect(Object.keys(f.published()[0])).toEqual(urls);
+  });
+
+  it('never posts when the original sender, workspace, channel, message or button data changes', async () => {
+    const f = consentFixture();
+    await handleTaskUnfurl(f.payload, f.actions);
+    const click = f.click(), button = click.actions[0];
+    const data = JSON.parse(button.value);
+    for (const change of [{ ts: '2222.3333' }, { expires: Date.now() - 1 }, { urls: [taskUrl] },
+      { urls: [appUrl + '/?task=EX-12&qa=private'] }, { proof: 'f'.repeat(64) }]) {
+      const edited = { ...button, value: JSON.stringify({ ...data, ...change }) };
+      await confirmSharedTitles({ ...click, actions: [edited] }, f.actions);
+    }
+    for (const change of [{ user: { id: 'UOTHER' } }, { team: { id: 'TOTHER' } }, { channel: { id: 'DOTHER' } }]) {
+      await confirmSharedTitles({ ...click, ...change }, f.actions);
+    }
+    expect(f.published()).toEqual([]);
+  });
+
+  it('rejects a changed title, lost access, changed member or disabled policy at confirmation time', async () => {
+    const f = consentFixture();
+    await handleTaskUnfurl(f.payload, f.actions);
+    const click = f.click();
+    const task = await f.actions.card({}, 'EX-12');
+    vi.mocked(f.actions.card).mockResolvedValueOnce({ ...task!, task: { ...task!.task, title: 'Renamed' } });
+    await confirmSharedTitles(click, f.actions);
+    vi.mocked(f.actions.qaCard!).mockResolvedValueOnce(undefined);
+    await confirmSharedTitles(click, f.actions);
+    f.verified.mockResolvedValueOnce({ id: 'replacement', team: 'TEXAMPLE', slack_user: 'UEXAMPLE' });
+    await confirmSharedTitles(click, f.actions);
+    f.config.previewMode = 'project_routes';
+    await confirmSharedTitles(click, f.actions);
+    expect(f.published()).toEqual([]);
+  });
+
+  it('skips composer, foreign teams, malformed messages and users without an authorized identity', async () => {
+    const f = consentFixture();
+    for (const change of [{ source: 'composer' }, { channel: 'COMPOSER' }, { channel: 'D' },
+      { user_team: 'TOTHER' }, { message_ts: 'bad' }, { links: [{ url: 'https://other.example.com/?task=EX-12' }] }]) {
+      await handleTaskUnfurl({ ...f.payload, event: { ...f.payload.event, ...change } }, f.actions);
+    }
+    expect(f.verified).not.toHaveBeenCalled();
+    f.verified.mockResolvedValueOnce(undefined as never);
+    await handleTaskUnfurl(f.payload, f.actions);
+    expect(f.slack).not.toHaveBeenCalled();
+    expect(f.actions.card).not.toHaveBeenCalled();
+  });
+});
 
 describe('explicit manual card sharing in internal Slack channels', () => {
   it('previews readable Task and Bug links without adding automatic notification routes', async () => {

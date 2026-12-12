@@ -6,6 +6,7 @@ import { BookOpen, Plus, History, Lock, Paperclip, Trash2, ArrowLeft, ShieldChec
 import { IconAction } from '@/components/ui/icon-action';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { renderKnowledgeHtml } from '@/lib/knowledgeHtml';
+import { viewParams } from '@/lib/viewUrl';
 import { randomUUID } from '@/lib/generateId';
 import { toast } from 'sonner';
 import { useAuthContext } from '@/context/AuthContext';
@@ -53,7 +54,7 @@ export default function KnowledgeBaseView() {
   const { allProjects, productLines, selectedProjectId } = useProjectContext();
   const { users } = useMemberContext();
   const [scope, setScope] = useState(selectedProjectId || 'all');
-  const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('kb'));
+  const [selectedId, setSelectedId] = useState<string | null>(() => viewParams().get('kb'));
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<'all' | 'general' | 'meeting'>('all');
   const [newCategory, setNewCategory] = useState<'general' | 'meeting'>('general');
@@ -145,7 +146,7 @@ export default function KnowledgeBaseView() {
     const pop = () => {
       if (draftRef.current && !window.confirm(t('kb.discard'))) { window.history.pushState({}, '', lastLocation.current); return; }
       lastLocation.current = window.location.href; void stopEditing();
-      setSelectedId(new URLSearchParams(window.location.search).get('kb')); setPreview(null); setShowHistory(false);
+      setSelectedId(viewParams().get('kb')); setPreview(null); setShowHistory(false);
     };
     window.addEventListener('popstate', pop);
     return () => window.removeEventListener('popstate', pop);
@@ -153,7 +154,7 @@ export default function KnowledgeBaseView() {
 
   useEffect(() => {
     if (!page) return;
-    const anchor = new URLSearchParams(window.location.search).get('anchor');
+    const anchor = viewParams().get('anchor');
     if (!anchor) return;
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(anchor);

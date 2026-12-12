@@ -80,8 +80,9 @@ const TaskDetailContent = ({ onClose }: Props) => {
         <div className="flex items-center gap-0.5 flex-shrink-0">
           {!isMobile && <RecordViewModeButtons value={taskDisplayMode} onChange={setTaskDisplayMode} />}
           {!isMobile && <div className="w-px h-4 bg-border mx-0.5 md:mx-1" />}
-          <button onClick={handleCopyLink} title={t('task.copyLink')} aria-label={t('task.copyLink')} className="p-1.5 rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors inline-flex items-center justify-center [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11">
-            <Link2 size={15} />
+          <button type="button" onClick={handleCopyLink} title={t('task.copyLink')} aria-label={t('task.copyLink')} className="p-1.5 rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors inline-flex items-center justify-center gap-1.5 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11">
+            <Link2 size={15} aria-hidden="true" />
+            {!isMobile && <span className="hidden whitespace-nowrap text-xs xl:inline">{t('task.copyLink')}</span>}
           </button>
           {/* Save as Template */}
           <div className="relative">

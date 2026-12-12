@@ -2,7 +2,7 @@ import { appBaseUrl, type AuthCtx, type Ctx, type Env } from './env';
 import { runQuery } from './db';
 import { liveMember } from './liveMember';
 import { qaSlackClient } from './qaSlackSync';
-import { createGroupDmUnfurlActions, type TaskUnfurlActions } from './slackTaskUnfurl';
+import { createGroupDmUnfurlActions, createTitleConsent, type TaskUnfurlActions } from './slackTaskUnfurl';
 import type { QaDetail } from './qa/domain';
 import type { QaSlackActions, QaSlackActor } from './qa/slack';
 import { getQaStateLabel, type QaWorkflow } from './qa/workflow';
@@ -38,7 +38,9 @@ export function createCloudTaskUnfurlActions(env: TaskUnfurlEnv, ws: string, ctx
       signal: AbortSignal.timeout(10000),
     });
     const result = await response.json().catch(() => ({})) as Row;
-    if (!response.ok || !result.ok || (authenticate && result.bot_id)) throw new Error('qa_slack_group_read_failed');
+    if (!response.ok || !result.ok || (authenticate && result.bot_id)) {
+      throw Object.assign(new Error('qa_slack_group_read_failed'), { slackError: result.error });
+    }
     return result;
   };
   const groupDm: TaskUnfurlActions['groupDm'] = env.SLACK_MPIM_PREVIEW_WORKSPACE_ID?.trim() === ws
@@ -48,6 +50,7 @@ export function createCloudTaskUnfurlActions(env: TaskUnfurlEnv, ws: string, ctx
     appUrl: `${appBaseUrl(env).replace(/\/+$/, '')}/demo/`,
     slack,
     actor,
+    titleConsent: createTitleConsent(env.SLACK_SIGNING_SECRET, ws, actor),
     ...(groupDm && { groupDm }),
     config: async () => {
       // This key is super_admin-only in the query engine, scoped to this workspace.
