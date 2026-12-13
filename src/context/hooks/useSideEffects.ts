@@ -1,4 +1,7 @@
 import { useEffect, useRef } from 'react';
+import { fetchBoardRows } from '@/lib/boardQueries';
+import { localDayKey } from '@/lib/taskDueDate';
+import { isTerminalStatus } from '@/lib/taskCompletion';
 import { supabase } from '@/integrations/supabase/client';
 import { generateReportContent, type AutoReportType } from '@/lib/reportGenerator';
 import i18n from '@/i18n';
@@ -10,32 +13,47 @@ export function useSideEffects(
   statuses: Status[],
 ) {
   const autoReportCheckedRef = useRef(false);
-  const dueSoonCheckedRef = useRef(false);
-
-  // Due-soon notification
+  const dueSoonCheckedRef = useRef('');
+  const session = useRef(0);
   useEffect(() => {
-    if (!currentMemberId || allTasks.length === 0 || dueSoonCheckedRef.current) return;
-    dueSoonCheckedRef.current = true;
+    autoReportCheckedRef.current = false;
+    dueSoonCheckedRef.current = '';
+    return () => { ++session.current; };
+  }, [currentMemberId]);
 
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const tomorrowDate = tomorrow.toISOString().split('T')[0];
-    const todayStart = new Date().toISOString().split('T')[0];
-
+  // Use the browser's local day on the client. The scheduled server job uses
+  // its own configured business timezone. A failed dedupe read must never send.
+  const day = localDayKey(new Date());
+  useEffect(() => {
+    if (!currentMemberId || allTasks.length === 0 || dueSoonCheckedRef.current === day) return;
+    const ticket = session.current;
+    const active = () => session.current === ticket && localDayKey(new Date()) === day;
+    const today = new Date();
+    const tomorrow = new Date(today);
+    tomorrow.setDate(today.getDate() + 1);
+    const tomorrowDate = localDayKey(tomorrow);
+    today.setHours(0, 0, 0, 0);
+    const terminalIds = new Set(statuses.filter(isTerminalStatus).map(status => status.id));
     const dueSoonTasks = allTasks.filter(t =>
-      t.dueDate === tomorrowDate &&
+      !t.completedAt && !terminalIds.has(t.statusId) && t.dueDate === tomorrowDate &&
       (t.assigneeId === currentMemberId || t.reviewerId === currentMemberId)
     );
     if (dueSoonTasks.length === 0) return;
+    dueSoonCheckedRef.current = day;
 
     (async () => {
-      const { data } = await supabase
+      const { data, error: lookupError } = await fetchBoardRows(options => supabase
         .from('notifications')
-        .select('task_id')
+        .select('id,task_id', options)
         .eq('recipient_id', currentMemberId)
         .eq('type', 'due_soon')
-        .gte('created_at', todayStart);
-      const alreadyNotified = new Set((data || []).map(n => n.task_id));
+        .gte('created_at', today.toISOString()));
+      if (!active()) return;
+      if (lookupError || !data) {
+        dueSoonCheckedRef.current = '';
+        return;
+      }
+      const alreadyNotified = new Set(data.map(n => n.task_id));
       const toNotify = dueSoonTasks.filter(t => !alreadyNotified.has(t.id));
       if (toNotify.length === 0) return;
       const rows = toNotify.map(t => ({
@@ -48,13 +66,15 @@ export function useSideEffects(
       }));
       const { error } = await supabase.from('notifications').insert(rows);
       if (error) console.error('[LIVO] due-soon notification insert failed:', error.message);
-    })().catch(()=>{ dueSoonCheckedRef.current=false; });
-  }, [currentMemberId, allTasks]);
+    })().catch(() => { if (active()) dueSoonCheckedRef.current = ''; });
+  }, [currentMemberId, allTasks, day, statuses]);
 
   // Auto-report generation
   useEffect(() => {
     if (!currentMemberId || allTasks.length === 0 || statuses.length === 0 || autoReportCheckedRef.current) return;
     autoReportCheckedRef.current = true;
+    const ticket = session.current;
+    const active = () => session.current === ticket;
 
     const toDateStr = (d: Date) =>
       `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -83,7 +103,7 @@ export function useSideEffects(
         .eq('user_id', currentMemberId)
         .eq('enabled', true);
 
-      if (!configs || configs.length === 0) return;
+      if (!active() || !configs || configs.length === 0) return;
 
       const now = new Date();
       const currentHour = now.getHours();
@@ -108,14 +128,16 @@ export function useSideEffects(
             ? periodStart
             : toDateStr(getWeekEnd(now));
 
-        const { data: existing } = await supabase
+        if (!active()) return;
+        const { data: existing, error: lookupError } = await supabase
           .from('work_reports')
           .select('id')
           .eq('user_id', currentMemberId)
           .eq('report_type', cfg.report_type)
           .eq('period_start', periodStart)
           .maybeSingle();
-        if (existing) continue;
+        if (!active()) return;
+        if (lookupError || existing) continue;
 
         const customTemplate =
           cfg.template_key === 'custom' && cfg.custom_template
@@ -142,7 +164,7 @@ export function useSideEffects(
           updated_at: now.toISOString(),
         } as Record<string, unknown>);
 
-        if (!saveErr) {
+        if (active() && !saveErr) {
           const reportLabel = cfg.report_type === 'daily' ? i18n.t('autoReport.dailyLabel') : i18n.t('autoReport.weeklyLabel');
           await supabase.from('notifications').insert({
             recipient_id: currentMemberId,

@@ -1,3 +1,4 @@
+import { fetchBoardRows } from './boardQueries';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/integrations/supabase/types';
 import { fromTable } from './supabaseQuery';
@@ -57,11 +58,8 @@ export interface ApprovalAction {
 
 export const ruleQueries = {
   fetchByProject: (db: DB, projectId: string) =>
-    q(db, 'approval_rules')
-      .select('*')
-      .eq('project_id', projectId)
-      .eq('is_active', true)
-      .order('created_at'),
+    fetchBoardRows<ApprovalRule>(options => q(db, 'approval_rules').select('*', options)
+      .eq('project_id', projectId).eq('is_active', true), (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)),
 
   create: (db: DB, data: Omit<ApprovalRule, 'id' | 'created_at' | 'updated_at'>) =>
     q(db, 'approval_rules').insert(data).select().single(),
@@ -88,10 +86,8 @@ export const ruleQueries = {
 
 export const stepQueries = {
   fetchByRule: (db: DB, ruleId: string) =>
-    q(db, 'approval_rule_steps')
-      .select('*')
-      .eq('rule_id', ruleId)
-      .order('step_order'),
+    fetchBoardRows<ApprovalRuleStep>(options => q(db, 'approval_rule_steps').select('*', options)
+      .eq('rule_id', ruleId), (a, b) => a.step_order - b.step_order),
 
   upsertSteps: (db: DB, steps: Omit<ApprovalRuleStep, 'id' | 'created_at'>[]) =>
     q(db, 'approval_rule_steps')
@@ -102,39 +98,35 @@ export const stepQueries = {
     q(db, 'approval_rule_steps').delete().eq('rule_id', ruleId),
 };
 
+const newestRequest = (a: ApprovalRequest, b: ApprovalRequest) => Date.parse(b.created_at) - Date.parse(a.created_at);
+const actionOrder = (a: ApprovalAction, b: ApprovalAction) => Date.parse(a.acted_at) - Date.parse(b.acted_at);
+const fetchPending = (db: DB) => fetchBoardRows<ApprovalRequest>(options =>
+  q(db, 'approval_requests').select('*', options).eq('status', 'pending'), newestRequest);
+
 export const requestQueries = {
   fetchByTask: (db: DB, taskId: string) =>
-    q(db, 'approval_requests')
-      .select('*')
-      .eq('task_id', taskId)
-      .order('created_at', { ascending: false }),
-
-  fetchPending: (db: DB) =>
-    q(db, 'approval_requests')
-      .select('*')
-      .eq('status', 'pending')
-      .order('created_at', { ascending: false }),
-
-  /**
-   * Fetch all pending requests. The hook is responsible for filtering
-   * to only the ones where userId is the current-step approver, because
-   * PostgREST cannot do a column-to-column join filter on current_step.
-   * The userId param is kept so this is no longer dead code and for
-   * future RPC migration.
-   */
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  fetchMyPending: (db: DB, userId: string) =>
-    q(db, 'approval_requests')
-      .select('*')
-      .eq('status', 'pending')
-      .order('created_at', { ascending: false }),
-
+    fetchBoardRows<ApprovalRequest>(options => q(db, 'approval_requests').select('*', options)
+      .eq('task_id', taskId), newestRequest),
+  fetchPending,
+  // The caller filters by the current-step approver after RLS and pagination.
+  fetchMyPending: (db: DB, _userId: string) => fetchPending(db),
 };
 
 export const actionQueries = {
   fetchByRequest: (db: DB, requestId: string) =>
-    q(db, 'approval_actions')
-      .select('*')
-      .eq('request_id', requestId)
-      .order('acted_at'),
+    fetchBoardRows<ApprovalAction>(options => q(db, 'approval_actions').select('*', options)
+      .eq('request_id', requestId), actionOrder),
+
+  // Bound PostgREST URL size and avoid a parallel query per approval.
+  async fetchByRequests(db: DB, requestIds: string[]) {
+    const actions: ApprovalAction[] = [];
+    for (let i = 0; i < requestIds.length; i += 40) {
+      const ids = requestIds.slice(i, i + 40);
+      const { data, error } = await fetchBoardRows<ApprovalAction>(options =>
+        q(db, 'approval_actions').select('*', options).in('request_id', ids), actionOrder);
+      if (error || !data) throw new Error('Approval action read failed');
+      actions.push(...data);
+    }
+    return actions;
+  },
 };

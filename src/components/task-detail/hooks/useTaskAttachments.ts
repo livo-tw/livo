@@ -1,3 +1,4 @@
+import { fetchBoardRows } from '@/lib/boardQueries';
 import { useState, useRef, useEffect } from 'react';
 import { supabase, USING_MOCK_BACKEND } from '@/integrations/supabase/client';
 import { taskCommentClient } from '@/lib/taskCommentClient';
@@ -21,7 +22,14 @@ type Deps = {
 };
 
 export const useTaskAttachments = ({ task, currentMemberId, allTasks, setAllTasks, confirm }: Deps) => {
-  const [attachments, setAttachments] = useState<Tables<'task_attachments'>[]>([]);
+  const [rows, setAttachments] = useState<Tables<'task_attachments'>[]>([]);
+  const [read, setRead] = useState<{ scope: string; status: 'loading' | 'error' | 'ready' }>();
+  const generation = useRef(0);
+  const scope = JSON.stringify([task?.id, currentMemberId]);
+  const currentScope = useRef(scope);
+  currentScope.current = scope;
+  const attachmentStatus = read?.scope === scope ? read.status : 'loading';
+  const attachments = attachmentStatus === 'ready' ? rows : [];
   const [fileUploading, setFileUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [storageUsed, setStorageUsed] = useState<number | null>(null);
@@ -33,12 +41,21 @@ export const useTaskAttachments = ({ task, currentMemberId, allTasks, setAllTask
   }, []);
 
   const loadAttachments = async (taskId: string) => {
-    const { data } = await supabase
-      .from('task_attachments')
-      .select('*')
-      .eq('task_id', taskId)
-      .order('created_at', { ascending: false });
-    setAttachments(data || []);
+    if (scope !== currentScope.current || taskId !== task?.id) return;
+    const ticket = ++generation.current;
+    setRead({ scope, status: 'loading' });
+    const { data, error } = await fetchBoardRows<Tables<'task_attachments'>>(
+      options => supabase.from('task_attachments').select('*', options).eq('task_id', taskId),
+      (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
+    );
+    if (scope !== currentScope.current || ticket !== generation.current) return;
+    if (error || !data) {
+      setRead({ scope, status: 'error' });
+      setAttachments([]);
+      return;
+    }
+    setAttachments(data);
+    setRead({ scope, status: 'ready' });
   };
 
   const loadStorageUsage = async () => {
@@ -52,7 +69,7 @@ export const useTaskAttachments = ({ task, currentMemberId, allTasks, setAllTask
   };
 
   // Load initial storage usage
-  useEffect(() => { loadStorageUsage(); }, []);
+  useEffect(() => { if (task) void loadStorageUsage(); }, [scope]);
 
   // Subscribe to attachment realtime changes for current task
   useEffect(() => {
@@ -65,8 +82,8 @@ export const useTaskAttachments = ({ task, currentMemberId, allTasks, setAllTask
       })
       .subscribe();
     loadAttachments(taskId);
-    return () => { supabase.removeChannel(channel); };
-  }, [task?.id]);
+    return () => { generation.current++; supabase.removeChannel(channel); };
+  }, [scope]);
 
   const handleFileUpload = async (files: FileList) => {
     if (!task || files.length === 0) return;
@@ -89,10 +106,15 @@ export const useTaskAttachments = ({ task, currentMemberId, allTasks, setAllTask
         failedFiles.push(file.name);
         continue;
       }
-      await supabase.from('task_attachments').insert({
+      const { error: recordError } = await supabase.from('task_attachments').insert({
         task_id: task.id, file_name: file.name, file_size: file.size,
         file_type: file.type, storage_path: up?.path || storagePath, uploaded_by: currentMemberId,
       });
+      if (recordError) {
+        if (!firstErrMsg) firstErrMsg = recordError.message;
+        failedFiles.push(file.name);
+        continue;
+      }
       successCount++;
     }
     await loadAttachments(task.id);
@@ -133,7 +155,7 @@ export const useTaskAttachments = ({ task, currentMemberId, allTasks, setAllTask
   };
 
   return {
-    attachments,
+    attachments, attachmentStatus,
     fileUploading,
     fileInputRef,
     storageUsed,

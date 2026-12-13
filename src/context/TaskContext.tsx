@@ -12,7 +12,7 @@ export interface TaskContextType {
   taskSpecs: TaskSpec[];
   taskChecks: TaskCheck[];
   taskTodos: TaskTodo[];
-  comments: Comment[];
+  comments: Pick<Comment, 'id' | 'userId' | 'taskId' | 'createdAt'>[];
   statusLogs: StatusLog[];
   refreshTasks: () => Promise<void>;
   refreshComments: () => Promise<void>;
@@ -31,7 +31,7 @@ export interface TaskContextType {
   refreshCustomFields: () => Promise<void>;
   refreshCustomFieldValues: () => Promise<void>;
   createCustomField: (field: Omit<CustomField, 'id' | 'createdAt'>) => Promise<CustomField | null>;
-  updateCustomField: (fieldId: string, updates: Partial<CustomField>) => Promise<void>;
+  updateCustomField: (fieldId: string, updates: Partial<CustomField>, requirement?: { projectId: string; active: () => boolean }) => Promise<void>;
   deleteCustomField: (fieldId: string) => Promise<void>;
   upsertCustomFieldValue: (taskId: string, fieldId: string, value: Partial<TaskCustomFieldValue>) => Promise<void>;
   taskTemplates: TaskTemplate[];

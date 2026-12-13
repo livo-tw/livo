@@ -44,6 +44,19 @@ describe('task provider upload acknowledgement recovery',()=>{
     const result=await taskCommentClient.summary(ids);expect(fetchMock).toHaveBeenCalledTimes(2);expect(Object.keys(result.counts)).toHaveLength(1201);
     expect(fetchMock.mock.calls.every(([,init])=>init.cache==='no-store')).toBe(true);
   });
+  it('keeps every id under both the count and serialized size caps, including escaped values', async () => {
+    const ids = Array.from({ length: 2501 }, (_, n) => 'example-"\\' + 'a'.repeat(72) + n);
+    const received: string[] = [];
+    fetchMock.mockImplementation(async (_, init) => {
+      const body = JSON.parse(init.body);
+      expect(body.taskIds.length).toBeLessThanOrEqual(1000);
+      expect(JSON.stringify(body.taskIds).length).toBeLessThanOrEqual(48000);
+      received.push(...body.taskIds);
+      return response({ workspaceId: 'ws', actorId: 'actor', counts: {}, commentCounts: {}, storageUsedBytes: 1, storageUsageSource: 'workspace_quota' });
+    });
+    await taskCommentClient.summary([...ids, ids[0]]);
+    expect(received).toEqual(ids);
+  });
   it('rejects foreign task counts and identity changes rather than publishing a misleading zero',async()=>{
     fetchMock.mockResolvedValueOnce(response({workspaceId:'ws',actorId:'actor',counts:{hidden:2},commentCounts:{},storageUsedBytes:1,storageUsageSource:'workspace_quota'}));
     await expect(taskCommentClient.summary(['task-a'])).rejects.toThrow('summary_unavailable');

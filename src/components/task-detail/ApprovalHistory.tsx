@@ -9,24 +9,31 @@ export function ApprovalHistory({ taskId, requiresApproval, users, statuses }: {
   const { t } = useTranslation();
   const [detailOpen, setDetailOpen] = useState(false);
   const [requests, setRequests] = useState<(ApprovalRequest & { actions: ApprovalAction[] })[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [readTask, setReadTask] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      const { data: reqs } = await requestQueries.fetchByTask(supabase, taskId);
+    setReadTask(undefined);
+    setFailed(false);
+    void (async () => {
+      const { data: reqs, error } = await requestQueries.fetchByTask(supabase, taskId);
       if (cancelled) return;
-      if (!reqs || reqs.length === 0) { setRequests([]); setLoaded(true); return; }
-      const withActions = await Promise.all(
-        (reqs as ApprovalRequest[]).map(async (r) => {
-          const { data: acts } = await actionQueries.fetchByRequest(supabase, r.id);
-          return { ...r, actions: (acts as ApprovalAction[]) || [] };
-        })
-      );
-      if (!cancelled) { setRequests(withActions); setLoaded(true); }
-    })();
+      if (error || !reqs) throw new Error('Approval read failed');
+      const actions = await actionQueries.fetchByRequests(supabase, reqs.map(request => request.id));
+      if (cancelled) return;
+      const groups = new Map<string, ApprovalAction[]>();
+      for (const action of actions) {
+        const group = groups.get(action.request_id) ?? [];
+        group.push(action);
+        groups.set(action.request_id, group);
+      }
+      setRequests(reqs.map(request => ({ ...request, actions: groups.get(request.id) ?? [] })));
+      setReadTask(taskId);
+    })().catch(() => { if (!cancelled) setFailed(true); });
     return () => { cancelled = true; };
-  }, [taskId]);
+  }, [taskId, retry]);
 
   const userName = (id: string) => users.find(u => u.id === id)?.name || id;
   const statusName = (id: string) => statuses.find(s => s.id === id)?.name || id;
@@ -51,7 +58,8 @@ export function ApprovalHistory({ taskId, requiresApproval, users, statuses }: {
   };
 
   // Don't render if task doesn't require approval AND has no history
-  if (loaded && requests.length === 0 && !requiresApproval) return null;
+  if (failed) return <p role="alert">{t('common.loadFailed')} <button type="button" className="underline" onClick={() => setRetry(n => n + 1)}>{t('common.retry')}</button></p>;
+  if (readTask !== taskId || (requests.length === 0 && !requiresApproval)) return null;
 
   const latestCompleted = requests.find(r => r.status !== 'pending');
   const latestApprover = latestCompleted?.actions?.length

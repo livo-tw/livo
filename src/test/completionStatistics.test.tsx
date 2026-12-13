@@ -110,4 +110,31 @@ describe('completed statistics distinguish cancellation from terminal work', () 
     await act(async () => {});
     expect(result.current).toMatchObject({ completedCount: 2, inProgressCount: 2, overdueCount: 0 });
   });
+  it.each([[0, 0], [7, 59], [8, 1], [23, 59]])('keeps local calendar deadlines due all day at %i:%i', async (hour, minute) => {
+    vi.setSystemTime(new Date(2026, 9, 28, hour, minute));
+    state.tasks = [
+      { ...task('today', 'todo'), dueDate: '2026-10-28' },
+      { ...task('past', 'todo'), dueDate: '2026-10-27' },
+      { ...task('future', 'todo'), dueDate: '2026-10-29' },
+      { ...task('instant', 'todo'), dueDate: new Date(Date.now() - 1).toISOString() },
+      { ...task('later', 'todo'), dueDate: new Date(Date.now() + 1).toISOString() },
+    ];
+    const { result: dashboard } = renderHook(useDashboardData);
+    const { result: manual } = renderHook(useWorkReport);
+    await act(async () => {});
+    const report = generateReportContent({ reportType: 'daily', tasks: state.tasks, statuses: state.statuses, memberId: 'me', customTemplate: '{{overdue_count}}' });
+    expect(dashboard.current.overdueTasks).toBe(2);
+    expect(dashboard.current.teamData[0].overdue).toBe(2);
+    expect(manual.current.overdueCount).toBe(2);
+    expect(report.content).toBe('2');
+  });
+
+  it('rolls over to overdue at local midnight while the dashboard stays open', async () => {
+    vi.setSystemTime(new Date(2026, 9, 28, 23, 59, 59));
+    state.tasks = [{ ...task('today', 'todo'), dueDate: '2026-10-28' }];
+    const { result } = renderHook(useDashboardData);
+    expect(result.current.overdueTasks).toBe(0);
+    await act(async () => { vi.advanceTimersByTime(1_010); });
+    expect(result.current.overdueTasks).toBe(1);
+  });
 });

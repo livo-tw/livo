@@ -357,7 +357,7 @@ abstract class FilterBuilder extends MockQuery {
 class SelectBuilder extends FilterBuilder {
   private t: string;
   private cols: string[] | null;
-  private _order: { col: string; asc: boolean } | null = null;
+  private readonly _order: { col: string; asc: boolean }[] = [];
   private _limit: number | null = null;
   private _offset=0;
 
@@ -369,7 +369,7 @@ class SelectBuilder extends FilterBuilder {
   }
 
   order(col: string, opts?: { ascending?: boolean }) {
-    this._order = { col, asc: opts?.ascending !== false };
+    this._order.push({ col, asc: opts?.ascending !== false });
     return this;
   }
   limit(n: number) { this._limit = n; return this; }
@@ -383,11 +383,12 @@ class SelectBuilder extends FilterBuilder {
       rows = rows.filter(row => knowledgeMockVisible(db, authId, this.t, row));
     }
     if(this.t==='task_reminder_preferences') { const actor=planningMockActor(db,mockActorAuthId()); rows=rows.filter(r=>r.member_id===actor); }
-    if (this._order) {
-      const { col, asc } = this._order;
+    if (this._order.length) {
       rows.sort((a: DbRow, b: DbRow) => {
-        if ((a[col] as number) < (b[col] as number)) return asc ? -1 : 1;
-        if ((a[col] as number) > (b[col] as number)) return asc ? 1 : -1;
+        for (const { col, asc } of this._order) {
+          if ((a[col] as number) < (b[col] as number)) return asc ? -1 : 1;
+          if ((a[col] as number) > (b[col] as number)) return asc ? 1 : -1;
+        }
         return 0;
       });
     }

@@ -1,3 +1,4 @@
+import { verifySnapshot } from '@/lib/backupSnapshot';
 import { containsApprovalRestoreData } from '@/lib/approval/restoreGuard';
 import { containsTaskWorkRestoreData } from '@/lib/taskWork/restoreGuard';
 import { assertKnowledgeRestoreSafe } from '@/lib/knowledgeWork/restoreGuard';
@@ -63,7 +64,7 @@ export function taskCommentRestoreIssue(backup: Record<string, unknown>, input: 
     const row = value as Record<string, unknown>;
     return row.kind === 'task_comment_private_media' && row.coveredByJsonBackup === false && row.requiresDatabaseAndPrivateStorageBackup === true && row.commandReceiptsExcluded === true && Number.isSafeInteger(row.retainedMetadata) && Number(row.retainedMetadata) >= 0;
   };
-  for (const table of ['task_comment_uploads','task_comment_commands']) {
+  for (const table of ['task_comment_uploads','task_comment_commands','task_comment_edit_commands']) {
     if (table in backup && (!Array.isArray(backup[table]) || (backup[table] as unknown[]).length)) return 'restoreBlockedPrivate';
   }
   if (!valid(input)) return 'restoreCoverageUnknown';
@@ -86,29 +87,64 @@ const AdminBackupSection = ({
   const jsonRestoreRef = useRef<HTMLInputElement>(null);
   const { confirm, ConfirmDialog } = useConfirmDialog();
 
-  useEffect(() => { loadBackupHistory(); }, []);
+  const identity = useRef(0);
+  const requestId = useRef(0);
+  const [historyError, setHistoryError] = useState(false);
+  const [historyMore, setHistoryMore] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  useEffect(() => {
+    setBackupHistory([]);
+    void loadBackupHistory();
+    return () => { identity.current++; requestId.current++; };
+  }, [currentMemberId]);
 
-  const loadBackupHistory = async () => {
-    const { data } = await supabase.from('backup_history').select('*').order('created_at', { ascending: false }).limit(20);
-    if (data) setBackupHistory(data);
+  const loadBackupHistory = async (append = false) => {
+    const request = ++requestId.current;
+    setHistoryLoading(true);
+    setHistoryError(false);
+    try {
+      const query = supabase.from('backup_history').select('*', { count: 'exact' })
+        .order('created_at', { ascending: false }).order('id', { ascending: false });
+      const offset = append ? backupHistory.length : 0;
+      const { data, error, count } = await (append ? query.range(offset, offset + 19) : query.limit(20));
+      if (request !== requestId.current) return;
+      if (error || !Array.isArray(data) || (!data.length && count != null && offset < count)) throw new Error();
+      const rows = append ? [...backupHistory, ...data] : data;
+      if (new Set(rows.map(row => row.id)).size !== rows.length) throw new Error();
+      setBackupHistory(rows);
+      setHistoryMore(count != null ? rows.length < count : data.length === 20);
+    } catch {
+      if (request === requestId.current) {
+        setBackupHistory([]);
+        setHistoryMore(false);
+        setHistoryError(true);
+      }
+    } finally {
+      if (request === requestId.current) setHistoryLoading(false);
+    }
   };
 
   const handleManualBackup = async () => {
     try {
+      if (USING_MOCK_BACKEND) throw new Error(t('adminBackup.restoreServerOnly'));
+      const actor = identity.current;
       setManualBackingUp(true);
       const url = fnUrl('scheduled-backup');
       const { data: { session } } = await supabase.auth.getSession();
+      if (actor !== identity.current) return;
+      if (!session?.access_token) throw new Error(t('adminBackup.qaRestoreLogin'));
       const resp = await fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
+          'Authorization': `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({ manual: true }),
       });
       const data = await resp.json();
-      if (!resp.ok) {
-        toast.error(t('adminBackup.errorPrefix') + (data.error || t('common.unknownError')));
+      if (actor !== identity.current) return;
+      if (!resp.ok || data?.success !== true || !Number.isSafeInteger(data.totalRecords) || data.totalRecords < 0) {
+        toast.error(t('adminBackup.errorPrefix') + (data?.error || t('common.unknownError')));
       } else {
         toast.success(t('adminBackup.successPrefix') + data.totalRecords + t('adminBackup.recordsSuffix'));
         if (currentMemberId) {
@@ -124,7 +160,9 @@ const AdminBackupSection = ({
   };
 
   const handleDownloadBackup = async (record: BackupRecord) => {
+    const actor = identity.current;
     const { data, error } = await supabase.storage.from('backups').download(record.storage_path);
+    if (actor !== identity.current) return;
     if (error || !data) { toast.error(t('adminBackup.downloadFailed')); return; }
     const url = URL.createObjectURL(data);
     const a = document.createElement('a');
@@ -140,7 +178,11 @@ const AdminBackupSection = ({
     const { error } = await supabase.from('backup_history').delete().eq('id', record.id);
     if (error) { toast.error(t('error.deleteFailed') + error.message); return; }
     const removed = await supabase.storage.from('backups').remove([record.storage_path]);
-    if (removed.error) console.error('[LIVO] backup file not removed:', removed.error.message);
+    if (removed.error) {
+      toast.error(t('error.deleteFailed') + removed.error.message);
+      await loadBackupHistory();
+      return;
+    }
     toast.success(t('adminBackup.deletedSuccess'));
     loadBackupHistory();
   };
@@ -170,6 +212,7 @@ const AdminBackupSection = ({
       setRestoring(true);
       const jsonText = await file.text();
       const backup = JSON.parse(jsonText) as Record<string, Record<string, unknown>[]>;
+      await verifySnapshot(backup);
       if (containsApprovalRestoreData(backup)) throw new Error(t('approvalCommand.serverRestore'));
       if (containsTaskWorkRestoreData(backup)) throw new Error(t('taskWork.restoreWorkData'));
       try {
@@ -197,7 +240,7 @@ const AdminBackupSection = ({
       if (livePlanning.some(result => result.data?.length)) throw new Error(t('taskPlanning.restorePlanningData'));
 
       const requiredTables = ['tasks', 'members', 'projects', 'statuses', 'sprints', 'product_lines'];
-      const missingTables = requiredTables.filter(t => !backup[t]);
+      const missingTables = requiredTables.filter(t => !Array.isArray(backup[t]));
       if (missingTables.length > 0) {
         toast.error(t('adminBackup.missingTables') + ' ' + missingTables.join(', '));
         return;
@@ -224,13 +267,11 @@ const AdminBackupSection = ({
 
       const hasQa = Object.entries(backup).some(([table, rows]) => table.startsWith('qa_') && (!Array.isArray(rows) || rows.length > 0));
       const restoreQa = async (validateOnly: boolean) => {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (!session?.access_token) throw new Error(t('adminBackup.qaRestoreLogin'));
-        const response = await fetch(fnUrl('qa'), { method: 'POST', headers: {
-          'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}`,
-        }, body: JSON.stringify({ action: 'restore', tables: backup, validateOnly }) });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error?.message || result.error?.code || t('adminBackup.qaRestoreFailed'));
+        // In the in-memory demo never send an uploaded backup to a real endpoint.
+        const { data: result, error } = await supabase.functions.invoke('qa', {
+          body: { action: 'restore', tables: backup, validateOnly },
+        });
+        if (error || !result || result.error) throw new Error(t('adminBackup.qaRestoreFailed'));
         if (result.conflicts?.length || result.missingAssets?.length) throw new Error(
           t('adminBackup.qaRestoreConflicts', { conflicts: result.conflicts?.length || 0, missing: result.missingAssets?.length || 0 }));
         return result;
@@ -251,7 +292,12 @@ const AdminBackupSection = ({
         'task_deployments', 'status_logs', 'notifications',
         'tasks', 'member_manuals', 'sprints',
       ];
+      if (deleteOrder.some(table => table in backup && !Array.isArray(backup[table]))) {
+        throw new Error(t('adminBackup.missingTables'));
+      }
       for (const table of deleteOrder) {
+        // An omitted legacy section says nothing about the current rows.
+        if (!(table in backup)) continue;
         let deletion;
         if (table === 'sprints') {
           deletion = await supabase.from(table).delete().neq('id', '00000000-0000-0000-0000-000000000000');
@@ -395,6 +441,9 @@ const AdminBackupSection = ({
         </Card>
 
         <div className="space-y-6">
+          {historyError && <div role="alert">
+            {t('common.loadFailed')} <Button variant="outline" onClick={() => void loadBackupHistory()}>{t('common.retry')}</Button>
+          </div>}
           {backupHistory.length > 0 && (
             <Card>
               <CardHeader className="pb-3">
@@ -421,6 +470,9 @@ const AdminBackupSection = ({
                     </div>
                   ))}
                 </div>
+                {historyMore && <Button disabled={historyLoading} onClick={() => void loadBackupHistory(true)} variant="outline">
+                  {t(historyLoading ? 'common.loading' : 'qa.loadMore')}
+                </Button>}
               </CardContent>
             </Card>
           )}

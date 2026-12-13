@@ -37,7 +37,7 @@ vi.mock('@/components/task-detail/hooks/useTaskDetailTodos', () => ({ useTaskDet
 vi.mock('@/components/task-detail/hooks/useTaskStatusChange', () => ({ useTaskStatusChange: () => ({}) }));
 vi.mock('@/components/task-detail/hooks/useTaskActions', () => ({ useTaskActions: () => ({}) }));
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { from: () => {
-  const chain = { select: () => chain, eq: () => chain, maybeSingle: async () => ({ data: null as null, error: null as null }),
+  const chain = { select: () => chain, eq: () => chain, limit: () => chain, order: () => chain, maybeSingle: async () => ({ data: null as null, error: null as null }),
     then: (resolve: (value: unknown) => unknown) => Promise.resolve({ data: [] as never[], error: null as null }).then(resolve) };
   return chain;
 }, channel: () => { const channel = { on: () => channel, subscribe: () => channel }; return channel; }, removeChannel: vi.fn() } }));

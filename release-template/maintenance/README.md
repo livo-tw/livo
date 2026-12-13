@@ -8,6 +8,8 @@
 
 `selfhost-log-retention.py` 只處理白名單的九種 Supabase 技術來源，從 `_analytics.sources` 即時核對資料表、OID、時間欄位和叢集身分；不修改 LIVO 業務、Slack、來源設定或其他資料表。NULL／未來時間不刪。每次有筆數、時間、WAL 與空間界線，狀態如實區分 disabled/refused/partial/success，不把剩餘過期資料當清完。
 
+每個來源預查最多計數到單批與單輪上限較小值加一。結果等於 `count_limit` 時代表至少還有這麼多列。刪除與 ACK 界線維持原設定。升級前先核對穩定路徑與交付包的 helper 雜湊、SQL 和設定。若另有實例修正，保留現行檔與相依設定，逐項驗證相容後才可另行替換。
+
 Cloudflare 來源 `cloudflare.logs.prod` 的批次先按 `timestamp` 排序，再套用原本的筆數上限與 `FOR UPDATE SKIP LOCKED`；其他八種來源的 SQL 不變。排序不保證每個環境都更快：helper、bind 和安裝程式不建立或保證時間欄位的 B-tree 索引，只有 BRIN 的巨表可能仍須掃描及排序，超過原本 15 秒界線。啟用前應以該實例的索引 metadata 與唯讀 `EXPLAIN` 評估可用的時間欄位 B-tree 和執行成本；新增索引是另外核准的維護工作，本工具不自動執行 DDL。小型無 B-tree fixture 只驗證排序、鎖定與保留邊界，未驗證大型無 B-tree 環境的效能。
 
 刪除後的一般維護分開執行 `VACUUM (PARALLEL 0)` 和 `ANALYZE`，避免平行索引清理在 Docker 預設的小型共享記憶體區配置失敗，也避免把兩項維護塞入同一個 statement timeout。每項仍使用原本 15 秒 statement、1 秒 lock timeout 與 25 秒傳輸上限；兩項之間重新核對維護抑制、身分、WAL 與空間。每輪總時間與筆數上限不變。任一項逾時或被安全限制擋下都保留 partial 與實際 DELETE ACK 證據，不得宣稱完成。工具不調高容器共享記憶體、不修改全域 PostgreSQL 設定，也不執行 `VACUUM FULL`。

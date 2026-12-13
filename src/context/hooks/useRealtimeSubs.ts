@@ -1,5 +1,6 @@
+import type { CommentIndex } from '@/lib/commentQueries';
 import type {
-  Task, TaskDeployment, Comment, TaskSpec, TaskCheck, TaskTodo,
+  Task, TaskDeployment, TaskSpec, TaskCheck, TaskTodo,
   TaskCustomFieldValue, TaskDependency, Project,
 } from '@/types';
 import { useHighFreqSubs, type HighFreqSubsDeps } from './useHighFreqSubs';
@@ -9,7 +10,7 @@ interface RealtimeSubsDeps {
   setAllTasks: React.Dispatch<React.SetStateAction<Task[]>>;
   recordBoardTaskEvent: HighFreqSubsDeps['recordBoardTaskEvent'];
   setSelectedTask: (fn: (prev: Task | null) => Task | null) => void;
-  setComments: React.Dispatch<React.SetStateAction<Comment[]>>;
+  setComments: React.Dispatch<React.SetStateAction<CommentIndex[]>>;
   setTaskSpecs: React.Dispatch<React.SetStateAction<TaskSpec[]>>;
   setTaskChecks: React.Dispatch<React.SetStateAction<TaskCheck[]>>;
   setTaskTodos: React.Dispatch<React.SetStateAction<TaskTodo[]>>;

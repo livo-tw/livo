@@ -286,7 +286,7 @@ def preview(client, cfg, cutoff=None):
     cutoff = cutoff or meta["cutoff_utc"]
     counts = []
     for item in cfg["binding"]["sources"]:
-        limit = cfg["max_rows_per_run"] + 1
+        limit = min(cfg["batch_rows"], cfg["max_rows_per_run"]) + 1
         row = client.json_sql("SET statement_timeout=" + str(cfg["statement_timeout_ms"]) + ";\n"
             + "SELECT jsonb_build_object('expired_count_bounded',count(*),'count_limit'," + str(limit)
             + ") FROM (SELECT 1 FROM ONLY " + identifier(item["table_name"])
@@ -640,6 +640,22 @@ def self_test():
                 "maintenance_inhibit_path": "/nonexistent-livo-selftest-inhibit"}
 
     class Tests(unittest.TestCase):
+        def test_preview_caps_each_source_at_one_batch_plus_one(self):
+            cfg = config()
+            for batch, total, expected in [(1000, 1000000, 1001), (500, 42, 43)]:
+                cfg.update(batch_rows=batch, max_rows_per_run=total)
+                snapshot = metadata()
+                snapshot["cutoff_utc"] = "2026-01-01T00:00:00"
+                client = mock.Mock()
+                client.json_sql.return_value = {"expired_count_bounded": expected, "count_limit": expected}
+                with mock.patch.object(module, "fresh", return_value=(snapshot, {"id": "fixture"})):
+                    counts = preview(client, cfg)
+                self.assertEqual(len(counts["sources"]), len(SOURCE_NAMES))
+                for call in client.json_sql.call_args_list:
+                    self.assertIn("LIMIT " + str(expected) + ") q;", call.args[0])
+                    self.assertIn("'count_limit'," + str(expected), call.args[0])
+                    self.assertNotIn("DELETE", call.args[0])
+
         def test_policy(self):
             self.assertEqual(len(set(SOURCE_NAMES)), 9)
             self.assertEqual(DEFAULTS["min_free_bytes"], 2 * GIB)

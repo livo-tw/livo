@@ -1,3 +1,6 @@
+import { isTaskOverdue, localTaskDate, taskDaysRemaining } from '@/lib/taskDueDate';
+import { useLocalDay } from '@/hooks/useLocalDay';
+import { isTerminalStatus } from '@/lib/taskCompletion';
 import { deploymentEnvironmentPresentation } from '@/lib/deploymentEnvironments';
 import { memo, useMemo, useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -20,7 +23,8 @@ import BoardApprovalModal from '@/components/board/BoardApprovalModal';
 import type { ApprovalConfirmPayload } from '@/components/board/BoardApprovalModal';
 import { Task, Priority } from '@/types';
 import { GitBranch, MessageSquare, Paperclip, Lock, ListTree, CornerDownRight, AlertTriangle, Calendar, GitMerge, Flag, UserCircle, Circle } from 'lucide-react';
-import { taskDepartment, deptColors, sortUsersByDept } from '@/lib/department';
+import { taskDepartment, deptColors } from '@/lib/department';
+import { cardTasks, cardDependencies, cardStatuses, cardTags, cardUsers, cardFieldValues } from '@/lib/cardIndexes';
 import { priorityConfig } from '@/components/ui/badges';
 // CardFieldVisibility lives in fieldRegistry (single source of truth)
 import type { CardFieldVisibility } from '@/lib/fieldRegistry';
@@ -115,17 +119,18 @@ const TaskCard = memo(({ task, fields, subtaskMode, customCardFields, interactiv
   // Long member lists can be narrowed by typing, as in the shared searchable selects.
   const [assigneeQuery, setAssigneeQuery] = useState('');
   useEffect(() => { if (quickEdit !== 'assignee') setAssigneeQuery(''); }, [quickEdit]);
-  const activeUsers = useMemo(() => sortUsersByDept(users.filter(u => u.isActive)), [users]);
+  const { byId: usersById, active: activeUsers } = cardUsers(users);
+  const statusesById = cardStatuses(statuses);
   const matchingUsers = useMemo(() => {
     const query = assigneeQuery.trim().toLowerCase();
     return query ? activeUsers.filter(u => `${u.name} ${u.jobTitle || ''} ${u.email || ''}`.toLowerCase().includes(query)) : activeUsers;
   }, [activeUsers, assigneeQuery]);
   const quickBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const assignee = users.find(u => u.id === task.assigneeId);
-  const reviewer = users.find(u => u.id === task.reviewerId);
+  const assignee = task.assigneeId ? usersById.get(task.assigneeId) : undefined;
+  const reviewer = task.reviewerId ? usersById.get(task.reviewerId) : undefined;
   const priority = priorityConfig[task.priority];
-  const dept = taskDepartment(task, users);
-  const status = statuses.find(s => s.id === task.statusId);
+  const dept = taskDepartment(task, usersById);
+  const status = statusesById.get(task.statusId);
   const f = fields || {
     taskKey: true, commentCount: true, attachmentCount: true, gitlabUrl: true,
     department: true, tags: true, deployments: true, subtaskCount: true,
@@ -173,39 +178,30 @@ const TaskCard = memo(({ task, fields, subtaskMode, customCardFields, interactiv
     announceAssignment(task, assigneeId, announcements);
   }, [task, setAllTasks, updateTaskInDb, announcements]);
 
-  const subtasks = useMemo(() => {
-    if (!hasFeature('subtasks') || subtaskMode !== 'nested') return [];
-    return allTasks.filter(t => t.parentTaskId === task.id);
-  }, [hasFeature, subtaskMode, allTasks, task.id]);
+  const { byId: tasksById, children } = cardTasks(allTasks);
+  const subtasks = hasFeature('subtasks') ? children.get(task.id) ?? [] : [];
+  const deps = hasFeature('task-dependencies') ? cardDependencies(taskDependencies).get(task.id) ?? [] : [];
+  const isBlocked = deps.some(dep => {
+    const prerequisite = tasksById.get(dep.dependsOnTaskId);
+    const state = prerequisite && statusesById.get(prerequisite.statusId);
+    return state && !state.isDone;
+  });
 
-  const isBlocked = useMemo(() => {
-    if (!hasFeature('task-dependencies')) return false;
-    const deps = taskDependencies.filter(d => d.taskId === task.id);
-    return deps.some(dep => {
-      const depTask = allTasks.find(t => t.id === dep.dependsOnTaskId);
-      if (!depTask) return false;
-      const depStatus = statuses.find(s => s.id === depTask.statusId);
-      return depStatus && !depStatus.isDone;
-    });
-  }, [hasFeature, taskDependencies, task.id, allTasks, statuses]);
-
-  const today = useMemo(() => new Date(), []);
-  const isOverdue = task.dueDate && new Date(task.dueDate) < today && !task.completedAt;
-  const dueDateStr = task.dueDate
-    ? `${new Date(task.dueDate).getMonth() + 1}/${new Date(task.dueDate).getDate()}`
-    : null;
+  const today = useLocalDay();
+  const open = !task.completedAt && !isTerminalStatus(status);
+  const isOverdue = open && isTaskOverdue(task.dueDate);
+  const due = task.dueDate ? localTaskDate(task.dueDate) : null;
+  const dueDateStr = due ? `${due.getMonth() + 1}/${due.getDate()}` : null;
 
   const relativeDue = useMemo(() => {
-    if (!task.dueDate || task.completedAt) return null;
-    const due = new Date(task.dueDate);
-    const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-    const dueMidnight = new Date(due.getFullYear(), due.getMonth(), due.getDate());
-    const diffDays = Math.round((dueMidnight.getTime() - todayMidnight.getTime()) / 86400000);
-    if (diffDays === 0) return { text: t('task.dueToday'), color: 'text-orange-500' };
+    if (!task.dueDate || !open) return null;
+    const diffDays = taskDaysRemaining(task.dueDate, new Date(today));
+    if (diffDays === 0 && !isOverdue) return { text: t('task.dueToday'), color: 'text-orange-500' };
     if (diffDays < 0) return { text: t('task.overdueDays', { days: -diffDays }), color: 'text-destructive' };
+    if (isOverdue) return null;
     if (diffDays <= 3) return { text: t('task.remainingDays', { days: diffDays }), color: 'text-orange-400' };
     return { text: t('task.remainingDays', { days: diffDays }), color: 'text-muted-foreground' };
-  }, [task.dueDate, task.completedAt, today]);
+  }, [task.dueDate, open, isOverdue, today, t]);
 
   return (
     <div
@@ -288,7 +284,7 @@ const TaskCard = memo(({ task, fields, subtaskMode, customCardFields, interactiv
       {f.tags && (task.tagIds && task.tagIds.length > 0) && (
         <div className="flex items-center gap-1 flex-wrap mt-1.5">
           {task.tagIds.map(tagId => {
-            const tag = tags.find(t => t.id === tagId);
+            const tag = cardTags(tags).get(tagId);
             if (!tag) return null;
             return (
               <span
@@ -335,9 +331,9 @@ const TaskCard = memo(({ task, fields, subtaskMode, customCardFields, interactiv
       )}
       {/* Row 7: Subtask count (independent mode) or nested subtask list */}
       {hasFeature('subtasks') && subtaskMode !== 'nested' && f.subtaskCount && (() => {
-        const subs = allTasks.filter(t => t.parentTaskId === task.id);
+        const subs = subtasks;
         if (subs.length === 0) return null;
-        const doneCount = subs.filter(t => statuses.find(s => s.id === t.statusId)?.isDone).length;
+        const doneCount = subs.filter(t => statusesById.get(t.statusId)?.isDone).length;
         return (
           <div className="flex items-center gap-1 mt-1.5 text-muted-foreground">
             <ListTree size={11} />
@@ -348,7 +344,7 @@ const TaskCard = memo(({ task, fields, subtaskMode, customCardFields, interactiv
       {subtaskMode === 'nested' && subtasks.length > 0 && (
         <div className="mt-2 border-t border-border/50 pt-1.5 space-y-1">
           {subtasks.map(sub => {
-            const subStatus = statuses.find(s => s.id === sub.statusId);
+            const subStatus = statusesById.get(sub.statusId);
             return (
               <div
                 key={sub.id}
@@ -368,11 +364,10 @@ const TaskCard = memo(({ task, fields, subtaskMode, customCardFields, interactiv
       )}
       {/* Row 8: Dependency count */}
       {hasFeature('task-dependencies') && f.dependencyCount && (() => {
-        const deps = taskDependencies.filter(d => d.taskId === task.id);
         if (deps.length === 0) return null;
         const doneCount = deps.filter(dep => {
-          const depTask = allTasks.find(t => t.id === dep.dependsOnTaskId);
-          return depTask ? statuses.find(s => s.id === depTask.statusId)?.isDone : false;
+          const depTask = tasksById.get(dep.dependsOnTaskId);
+          return depTask ? statusesById.get(depTask.statusId)?.isDone : false;
         }).length;
         const allDone = doneCount === deps.length;
         return (
@@ -388,7 +383,7 @@ const TaskCard = memo(({ task, fields, subtaskMode, customCardFields, interactiv
           {customFields
             .filter(cf => customCardFields[cf.id])
             .map(cf => {
-              const text = formatCustomFieldValue(cf, customFieldValues.find(v => v.taskId === task.id && v.fieldId === cf.id), users, t);
+              const text = formatCustomFieldValue(cf, cardFieldValues(customFieldValues).get(task.id)?.get(cf.id), users, t);
               if (!text) return null;
               return (
                 <span key={cf.id} className="text-[10px] text-muted-foreground bg-muted rounded px-1.5 py-0.5">

@@ -89,6 +89,22 @@ describe('mockClient filters', () => {
 });
 
 describe('mockClient results', () => {
+  it('keeps the primary notification date order when composing tie breakers before pagination', async () => {
+    const recipient = 'inbox';
+    await db.from(T).insert([
+      { id: 'z-old', recipient, created_at: '2026-01-01' },
+      { id: 'a-new', recipient, created_at: '2026-03-01' },
+      { id: 'b-middle', recipient, created_at: '2026-02-01' },
+      { id: 'c-middle', recipient, created_at: '2026-02-01' },
+    ]);
+    const page = (start: number) => db.from(T).select('id', { count: 'exact' }).eq('recipient', recipient)
+      .order('created_at', { ascending: false }).order('id', { ascending: false }).range(start, start + 1);
+    expect(await page(0)).toMatchObject({ count: 4, data: [{ id: 'a-new' }, { id: 'c-middle' }] });
+    expect(await page(2)).toMatchObject({ count: 4, data: [{ id: 'b-middle' }, { id: 'z-old' }] });
+    const mixed = await db.from(T).select('id').eq('recipient', recipient)
+      .order('created_at', { ascending: false }).order('id').range(1, 2);
+    expect(mixed.data).toEqual([{ id: 'b-middle' }, { id: 'c-middle' }]);
+  });
   it('then() returns a promise, so .then().catch() chains (NotificationPanel)', async () => {
     const marked = db.from(T).update({ flag: true }).eq('id', 'b')
       .then(({ error }) => error)

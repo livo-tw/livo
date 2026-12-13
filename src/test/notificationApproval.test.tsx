@@ -1,3 +1,4 @@
+import { notificationQuery } from './notificationPanelFixture';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
@@ -6,9 +7,9 @@ import { formatApprovalNotification, parseApprovalNotification } from '@/lib/app
 
 const rows = vi.hoisted(() => ({ value: [] as Record<string, unknown>[] }));
 vi.mock('@/integrations/supabase/client', () => {
-  const query = { select: () => query, eq: () => query, order: () => query, limit: async () => ({ data: rows.value, error: null as null }) };
+
   const channel = { on: () => channel, subscribe: () => channel };
-  return { supabase: { from: () => query, channel: () => channel, removeChannel: () => {} } };
+  return { supabase: { from: () => notificationQuery(rows.value), channel: () => channel, removeChannel: () => {} } };
 });
 vi.mock('@/context/AuthContext', () => ({ useAuthContext: () => ({ currentMemberId: 'member-1' }) }));
 vi.mock('@/context/MemberContext', () => ({ useMemberContext: () => ({ users: [{ id: 'member-2', name: 'Example approver', avatar: 'E', color: '#0065FF' }] }) }));

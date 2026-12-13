@@ -25,14 +25,13 @@ const api = vi.hoisted(() => ({
 vi.mock('sonner', () => ({ toast: { error: api.error } }));
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
 vi.mock('@/lib/themes', () => ({ applyTheme: api.applyTheme }));
-vi.mock('@/lib/commentQueries', () => ({ fetchComments: async (): Promise<{ data: unknown[]; error: null }> => ({ data: [], error: null }) }));
 vi.mock('@/context/UIContext', () => ({ DEFAULT_REQUIRED_FIELDS: { title: true } }));
 vi.mock('@/integrations/supabase/client', () => ({ USING_MOCK_BACKEND: false, supabase: {
   auth: { getUser: api.getUser, signOut: api.signOut },
   from: (table: string) => {
     let authId = '';
     let selected = '';
-    const reply = table === 'members' ? api.members() : table === 'tasks' ? api.tasks() : Promise.resolve<Reply>({ data: [], error: null });
+    const reply = table === 'members' ? api.members().then(result => ({ ...result, count: Array.isArray(result.data) ? result.data.length : undefined })) : table === 'tasks' ? api.tasks() : Promise.resolve<Reply>({ data: [], error: null });
     const query = {
       then: reply.then.bind(reply),
       select: (columns: string) => { selected = columns; return query; },

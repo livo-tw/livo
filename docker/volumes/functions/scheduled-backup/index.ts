@@ -1,3 +1,4 @@
+import { BACKUP_PAGE_SIZE, backupTables, finishSnapshot, type Backup } from './backupSnapshot.ts';
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.98.0";
 
 const corsHeaders = {
@@ -59,35 +60,21 @@ Deno.serve(async (req) => {
       // No body or invalid JSON
     }
 
-    // ── Permission floor: manual invoke is super_admin-only ────────────────
-    // The hourly scheduler sidecar (docker-compose livo-scheduler) calls this
-    // function with the service-role key and no `manual` flag; that path (and
-    // any caller presenting the service-role key) is exempt. A user-JWT
-    // caller asking for a manual backup must be a super_admin member
-    // (members.auth_id first, email fallback — same pattern as manage-member).
-    if (isManual) {
-      const authHeader = req.headers.get('Authorization') || '';
-      const callerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
-      const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-      if (callerToken !== serviceKey) {
-        const deny = (error: string, status: number) =>
-          new Response(JSON.stringify({ error }), {
-            status, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          });
-        if (!callerToken) return deny('Unauthorized', 401);
-        const { data: { user: callerAuth }, error: callerErr } =
-          await supabase.auth.getUser(callerToken);
-        if (callerErr || !callerAuth) return deny('Invalid token', 401);
-        let callerRole: string | null = null;
-        // No e-mail fallback and only active members: an unlinked login may carry an
-        // admin's address, and a member deactivated within the hour still has a token.
-        const { data: byAuth } = await supabase
-          .from('members').select('role').eq('auth_id', callerAuth.id).eq('is_active', true).maybeSingle();
-        callerRole = (byAuth as { role?: string } | null)?.role ?? null;
-        if (callerRole !== 'super_admin') {
-          return deny('Permission denied: super_admin role required', 403);
-        }
-      }
+    // The scheduler is the only non-manual caller. Invalid JSON and missing
+    // flags must never turn a personal or anonymous request into a cron job.
+    const callerToken = req.headers.get('Authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
+    const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    const deny = (error: string, status: number) => new Response(JSON.stringify({ error }), {
+      status, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+    if (!serviceKey || !callerToken) return deny('Unauthorized', 401);
+    if (callerToken !== serviceKey) {
+      if (!isManual) return deny('Permission denied', 403);
+      const { data: { user: callerAuth }, error: callerErr } = await supabase.auth.getUser(callerToken);
+      if (callerErr || !callerAuth) return deny('Invalid token', 401);
+      const { data: byAuth, error } = await supabase
+        .from('members').select('role').eq('auth_id', callerAuth.id).eq('is_active', true).maybeSingle();
+      if (error || byAuth?.role !== 'super_admin') return deny('Permission denied: super_admin role required', 403);
     }
 
     // If scheduled, check if backup is enabled and due
@@ -96,9 +83,9 @@ Deno.serve(async (req) => {
         .from('backup_settings')
         .select('*')
         .limit(1)
-        .single();
+        .maybeSingle();
 
-      console.log('Backup settings:', JSON.stringify({ enabled: settings?.enabled, backup_hour: settings?.backup_hour, interval_days: settings?.interval_days, last_backup_at: settings?.last_backup_at }), 'error:', settingsErr?.message);
+      if (settingsErr) throw new Error('Backup settings unavailable');
 
       if (!settings?.enabled) {
         console.log('Backup not enabled, skipping');
@@ -138,59 +125,50 @@ Deno.serve(async (req) => {
       console.log('All checks passed, proceeding with backup');
     }
 
-    // Perform backup - fetch ALL tables
-    const tables = [
-      'release_batches', 'release_commands', 'release_events', 'release_batch_projects', 'release_batch_tasks', 'release_outbox', 'release_slack_links', 'release_publications',
-      'approval_rules', 'approval_rule_steps', 'approval_requests', 'approval_actions', 'approval_command_receipts',
-      'tasks', 'members', 'projects', 'statuses', 'sprints',
-      'task_deadline_history', 'task_reminder_preferences', 'task_work_events', 'task_work_receipts',
-      'product_lines', 'comments', 'task_specs', 'task_checks',
-      'task_todos', 'status_logs', 'task_deployments',
-      'member_manuals', 'notifications', 'backup_settings',
-      'activity_logs', 'task_attachments', 'user_column_configs', 'profiles',
-      'qa_issues', 'qa_commands', 'qa_events', 'qa_comments', 'qa_uploads', 'qa_attachments', 'qa_slack_links', 'qa_project_coordination','qa_coordination_commands',
-    ];
-
-    const backup: Record<string, any[]> = {};
-    backup.kb_backup_manifest=[{status:'excluded_requires_server_backup',scope:'knowledge_pages_revisions_permissions_private_storage',complete_workspace_backup:false}];
-    let retainedMetadata: number | null = null;
-    try {
-      const inventory = await supabase.from('task_comment_uploads').select('id',{count:'exact',head:true}).eq('workspace_id','default').neq('state','aborted');
-      if (!inventory.error && typeof inventory.count === 'number' && Number.isSafeInteger(inventory.count) && inventory.count >= 0) retainedMetadata = inventory.count;
-    } catch { /* Preserve unknown coverage without exposing private row contents. */ }
-    backup.task_comment_backup_manifest=[{kind:'task_comment_private_media',coveredByJsonBackup:false,requiresDatabaseAndPrivateStorageBackup:true,retainedMetadata,coverageKnown:retainedMetadata!==null,privateObjectBytesExcluded:true,excludedTables:['task_comment_uploads','task_comment_commands'],commandReceiptsExcluded:true,commandReceiptsNeverReplayed:true}];
-    for (const table of tables) {
-      if (table.startsWith('qa_') || table.startsWith('approval_') || table.startsWith('release_') || ['task_deadline_history', 'task_reminder_preferences','task_work_events','task_work_receipts'].includes(table)) {
-        // QA tables are service-only. Include every metadata page; storage
-        // objects remain in the separately backed-up Docker storage volume.
-        backup[table] = [];
-        for (let offset = 0; ; offset += 500) {
-          const sort = ['release_batch_projects','release_batch_tasks','release_publications'].includes(table) ? 'batch_id' : ['approval_command_receipts','task_work_receipts'].includes(table) ? 'command_id' : 'id';
-          let query = supabase.from(table).select('*').order(sort).range(offset, offset + 499);
-          if (table==='release_batch_projects') query=query.order('project_id');
-          if (table==='release_batch_tasks') query=query.order('task_id');
-          if (table.startsWith('qa_')) query=query.eq('workspace_id','default');
-          const { data, error } = await query;
-          if (error) throw new Error(`Protected history backup failed: ${table}`);
-          backup[table].push(...(data || []));
-          if (!data || data.length < 500) break;
-        }
-        continue;
-      }
-      const { data } = await supabase.from(table).select('*');
-      backup[table] = data || [];
+    // PostgreSQL pins the expected tuple versions in a single read-only
+    // snapshot. Never publish if a later page no longer matches that snapshot.
+    const { data: inventory, error: readError } = await supabase.rpc('livo_backup_snapshot');
+    const tables = backupTables('postgres');
+    const retainedMetadata = inventory?.retainedMetadata;
+    if (readError || inventory?.pageSize !== BACKUP_PAGE_SIZE || !inventory.tables ||
+        Object.keys(inventory.tables).length !== tables.length ||
+        !Number.isSafeInteger(retainedMetadata) || retainedMetadata < 0) {
+      throw new Error('Backup inventory unavailable');
     }
-
-    const jsonContent = JSON.stringify(backup, null, 2);
+    const backup: Backup = {};
+    const counts: Record<string, number> = {};
+    for (const table of tables) {
+      const { count, pages } = inventory.tables[table] ?? {};
+      if (!Number.isSafeInteger(count) || count < 0 || !Array.isArray(pages) ||
+          pages.length !== Math.ceil(count / BACKUP_PAGE_SIZE)) throw new Error('Invalid inventory: ' + table);
+      counts[table] = count;
+      backup[table] = [];
+      for (let page = 0; page < pages.length; page++) {
+        const { data, error } = await supabase.rpc('livo_backup_snapshot', { p_table: table, p_page: page });
+        if (error || !Array.isArray(data?.rows) || !/^[a-f0-9]{64}$/.test(pages[page]) ||
+            data.digest !== pages[page] || data.rows.length !== Math.min(BACKUP_PAGE_SIZE, count - page * BACKUP_PAGE_SIZE)) {
+          throw new Error('Backup page unavailable or changed: ' + table + ' / ' + (page + 1));
+        }
+        backup[table].push(...data.rows);
+      }
+    }
+    backup.task_comment_backup_manifest = [{
+      kind: 'task_comment_private_media', coveredByJsonBackup: false, requiresDatabaseAndPrivateStorageBackup: true,
+      retainedMetadata, coverageKnown: true, privateObjectBytesExcluded: true,
+      excludedTables: ['task_comment_uploads', 'task_comment_commands'],
+      commandReceiptsExcluded: true, commandReceiptsNeverReplayed: true,
+    }];
+    const totalRecords = await finishSnapshot(backup, 'postgres', counts);
+    const jsonContent = JSON.stringify(backup);
     const now = new Date();
-    const filename = `backup_${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}.json`;
+    const filename = `backup_${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}_${crypto.randomUUID()}.json`;
 
     // Upload to storage
     const { error: uploadError } = await supabase.storage
       .from('backups')
       .upload(filename, jsonContent, {
         contentType: 'application/json',
-        upsert: true,
+        upsert: false,
       });
 
     if (uploadError) {
@@ -202,21 +180,24 @@ Deno.serve(async (req) => {
     }
 
     const fileSize = new Blob([jsonContent]).size;
-    const totalRecords = Object.values(backup).reduce((sum, arr) => sum + arr.length, 0);
+
 
     // Record in backup_history
-    await supabase.from('backup_history').insert({
+    const { error: historyError } = await supabase.from('backup_history').insert({
       filename,
       file_size: fileSize,
       storage_path: filename,
     });
 
+    if (historyError) throw new Error('Backup history unavailable');
+
     // Update last_backup_at only for scheduled backups (not manual)
     if (!isManual) {
-      await supabase
+      const { error, count } = await supabase
         .from('backup_settings')
-        .update({ last_backup_at: now.toISOString() } as any)
+        .update({ last_backup_at: now.toISOString() }, { count: 'exact' })
         .not('id', 'is', null);
+      if (error || !count) throw new Error('Backup settings update failed');
     }
 
     // Send Slack notification if configured
@@ -243,6 +224,7 @@ Deno.serve(async (req) => {
             : `${(fileSize / (1024 * 1024)).toFixed(1)} MB`;
 
           const tableSummary = Object.entries(backup)
+            .filter(([name]) => name in counts)
             .filter(([_, rows]) => rows.length > 0)
             .map(([name, rows]) => `• ${name}: ${rows.length} 筆`)
             .join('\n');

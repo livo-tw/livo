@@ -1,19 +1,17 @@
+import { notificationQuery } from './notificationPanelFixture';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import NotificationPanel from '@/components/NotificationPanel';
 
 const state = vi.hoisted(() => ({
-  mobile: true, permission: 'default', requestPermission: vi.fn(), updates: vi.fn(), selectedTask: vi.fn(),
+  reads: vi.fn(), change: undefined as undefined | ((payload: { eventType: string; new: Record<string, unknown> }) => void), unavailable: false, mobile: true, permission: 'default', requestPermission: vi.fn(), updates: vi.fn(), selectedTask: vi.fn(),
   rows: [] as Record<string, unknown>[],
 }));
 vi.mock('@/integrations/supabase/client', () => {
-  const query = { select: () => query, eq: () => query, order: () => query, limit: async () => ({ data: state.rows, error: null as null }) };
-  const channel = { on: () => channel, subscribe: () => channel };
+  const channel = { on: (_name: string, _filter: unknown, callback: typeof state.change) => { state.change = callback; return channel; }, subscribe: () => channel };
   return { supabase: {
-    from: () => ({ ...query, update: (value: unknown) => { state.updates(value); return {
-      eq: async () => ({ error: null as null }), in: async () => ({ error: null as null }),
-    }; } }),
+    from: () => { state.reads(); return notificationQuery(state.rows, state.updates, state.unavailable); },
     channel: () => channel, removeChannel: () => {},
   } };
 });
@@ -30,7 +28,7 @@ vi.mock('@/hooks/useBrowserNotification', () => ({ useBrowserNotification: () =>
 vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => state.mobile }));
 
 beforeEach(async () => {
-  vi.clearAllMocks(); state.mobile = true; state.permission = 'default'; state.rows = [];
+  vi.clearAllMocks(); state.unavailable = false; state.mobile = true; state.permission = 'default'; state.rows = [];
   await i18n.changeLanguage('en');
 });
 afterEach(async () => { cleanup(); await i18n.changeLanguage('zh-TW'); });
@@ -87,6 +85,54 @@ describe('notification panel dismissal and navigation', () => {
     outside.focus(); fireEvent.keyDown(outside, { key: 'Escape' }); expect(document.activeElement).toBe(outside);
   });
 
+  it('counts beyond the first 50, navigates tied timestamps and reads only the current inbox', async () => {
+    state.rows = Array.from({ length: 102 }, (_, i) => ({
+      id: String(i).padStart(3,'0'), recipient_id: 'example-member', sender_id: 'sender', type: 'comment',
+      content: 'Notice ' + i, is_read: false, created_at: '2026-12-01T00:00:00Z',
+    }));
+    state.rows.push({ ...state.rows[0], id: 'foreign', recipient_id: 'other' });
+    render(<NotificationPanel />);
+    const { trigger } = await openPanel();
+    expect(trigger.getAttribute('aria-label')).toContain('102');
+    expect(screen.getByText('Notice 101')).toBeInTheDocument();
+    expect(screen.queryByText('Notice 0')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('notification.lastPage') }));
+    expect(await screen.findByText('Notice 0')).toBeInTheDocument();
+    fireEvent.click(screen.getByText(i18n.t('notification.markAllRead')));
+    await waitFor(() => expect(state.rows.filter(r => !r.is_read).map(r => r.id)).toEqual(['foreign']));
+  });
+  it('retries an unavailable read without reporting an empty inbox', async () => {
+    state.unavailable = true;
+    render(<NotificationPanel />); await openPanel();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText(i18n.t('notification.emptyTitle'))).toBeNull();
+    state.unavailable = false;
+    fireEvent.click(screen.getByText(i18n.t('common.retry')));
+    expect(await screen.findByText(i18n.t('notification.emptyTitle'))).toBeInTheDocument();
+  });
+  it('coalesces a burst of realtime changes into a single scoped refresh and cancels on unmount', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(<NotificationPanel />);
+      await act(async () => {});
+      state.reads.mockClear();
+      await act(async () => {
+        for (let n = 0; n < 100; n++) state.change?.({ eventType: 'UPDATE', new: { id: String(n), recipient_id: 'example-member' } });
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(state.reads).toHaveBeenCalledTimes(2); // current page plus exact unread count
+      state.reads.mockClear();
+      await act(async () => {
+        state.change?.({ eventType: 'UPDATE', new: { recipient_id: 'another-member' } });
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(state.reads).not.toHaveBeenCalled();
+      state.change?.({ eventType: 'DELETE', new: {} });
+      view.unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      expect(state.reads).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
   it('still marks a selected notification as read and opens its task', async () => {
     state.rows = [{ id: 'example-notification', recipient_id: 'example-member', sender_id: 'example-sender',
       type: 'comment', task_id: 'example-task', content: 'Example reply', is_read: false, created_at: new Date().toISOString() }];

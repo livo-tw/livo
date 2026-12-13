@@ -1,3 +1,4 @@
+import { fetchBoardRows } from './boardQueries';
 import { supabase } from '@/integrations/supabase/client';
 
 export interface ActivityLog {
@@ -31,14 +32,12 @@ export const logActivity = async (
 };
 
 export const fetchTaskActivityLogs = async (taskId: string): Promise<ActivityLog[]> => {
-  const { data, error } = await supabase
-    .from('activity_logs')
-    .select('*')
-    .eq('task_id', taskId)
-    .order('created_at', { ascending: false })
-    .limit(100);
-  if (error) console.error('[LIVO] Failed to load task activity logs:', error.message);
-  return (data as ActivityLog[]) || [];
+  const { data, error } = await fetchBoardRows<ActivityLog>(
+    options => supabase.from('activity_logs').select('*', options).eq('task_id', taskId),
+    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
+  );
+  if (error || !data) throw new Error('Task activity read failed');
+  return data;
 };
 
 export const fetchUserActivityLogs = async (limit = 50): Promise<ActivityLog[]> => {

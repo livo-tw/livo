@@ -1,10 +1,21 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Task } from '@/types';
-const api = vi.hoisted(() => ({ insert: vi.fn(), existing: [] as { task_id: string }[], preferences: vi.fn() }));
+const api = vi.hoisted(() => ({ insert: vi.fn(), lookupError: false, existing: [] as { task_id: string }[], preferences: vi.fn() }));
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { from: vi.fn((table: string) => {
   if (table !== 'notifications') throw new Error('Only notification queries are expected');
-  const query = { select: () => query, eq: () => query, gte: async () => ({ data: api.existing, error: null as null }), insert: api.insert };
+  const rows = api.existing.map((row, i) => ({ ...row, id: String(i).padStart(6, '0') }));
+  let cursor = '', limit = 500;
+  const query = {
+    select: () => query, eq: () => query, gte: () => query, order: () => query,
+    limit: (n: number) => { limit = n; return query; },
+    gt: (_: string, id: string) => { cursor = id; return query; },
+    then: (resolve: (result: unknown) => void) => resolve({
+      data: rows.filter(r => r.id > cursor).slice(0, limit), count: rows.length,
+      error: api.lookupError ? { message: 'offline' } : null,
+    }),
+    insert: api.insert,
+  };
   return query;
 }) } }));
 vi.mock('@/lib/taskPlanning/client', () => ({ listTaskReminderPreferences: api.preferences }));
@@ -13,8 +24,8 @@ vi.mock('@/lib/reportGenerator', () => ({ generateReportContent: vi.fn() }));
 import { useSideEffects } from '@/context/hooks/useSideEffects';
 
 beforeEach(() => {
-  vi.clearAllMocks(); vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-06T00:00:00Z'));
-  api.existing = []; api.insert.mockResolvedValue({ error: null });
+  vi.clearAllMocks(); vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 6, 0, 0));
+  api.lookupError = false; api.existing = []; api.insert.mockResolvedValue({ error: null });
   api.preferences.mockResolvedValue([{ task_id: 'assigned', snoozed_until: '2099-01-01T00:00:00Z' }, { task_id: 'reviewed', snoozed_until: '2099-01-01T00:00:00Z' }]);
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -38,5 +49,18 @@ describe('automatic due reminders after removing personal pauses', () => {
     await act(async () => vi.runAllTimersAsync());
     expect(api.insert.mock.calls[0][0].map((row: { task_id: string }) => row.task_id)).toEqual(['reviewed']);
     expect(api.preferences).not.toHaveBeenCalled();
+  });
+  it('reads all dedupe pages before acting', async () => {
+    api.existing = Array.from({ length: 1_000 }, (_, i) => ({ task_id: 'other-' + i }));
+    api.existing.push({ task_id: 'assigned' });
+    renderHook(() => useSideEffects('member-example', tasks, []));
+    await act(async () => vi.runAllTimersAsync());
+    expect(api.insert.mock.calls[0][0].map((row: { task_id: string }) => row.task_id)).toEqual(['reviewed']);
+  });
+  it('does not treat an unsuccessful dedupe read as empty', async () => {
+    api.lookupError = true;
+    renderHook(() => useSideEffects('member-example', tasks, []));
+    await act(async () => vi.runAllTimersAsync());
+    expect(api.insert).not.toHaveBeenCalled();
   });
 });

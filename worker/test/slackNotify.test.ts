@@ -247,6 +247,22 @@ describe('cloud slack-notify', () => {
     expect(body).toContain('Open upcoming work');
     expect(body).not.toContain('Cancelled');
   });
+  it.each([
+    ['2026-10-27T16:00:00Z', 0], ['2026-10-27T23:59:00Z', 7],
+    ['2026-10-28T00:01:00Z', 8], ['2026-10-28T15:59:00Z', 23],
+  ] as const)('uses the Taipei day throughout the report at %s', async (at, hour) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(at));
+    const f = fixture();
+    f.db.exec(`INSERT INTO tasks(id,workspace_id,task_key,project_id,title,status_id,priority,creator_id,assignee_id,due_date)
+      VALUES('open-overdue','one','EX-5','project','Open work','todo','medium','actor','assignee','2026-10-27')`);
+    f.db.prepare(`INSERT INTO user_report_configs(id,workspace_id,user_id,report_type,enabled,hour,weekday,template_key,custom_template,send_target,send_channel)
+      VALUES('report','one','assignee','daily',1,?,3,'custom',?,'channel','C0REPORT')`).run(hour, '{{date}} late={{overdue_count}}');
+    await runSlackDigest(f.env, { waitUntil: () => {} } as never);
+    const posts = f.posts();
+    expect(posts).toHaveLength(1);
+    expect(f.text(posts[0])).toContain('2026-10-28 late=1');
+  });
   it('does not remind reviewers about terminal review-labelled statuses', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-28T04:00:00Z'));

@@ -1,3 +1,6 @@
+import { isTaskOverdue, localTaskDate } from '@/lib/taskDueDate';
+import { useLocalDay } from '@/hooks/useLocalDay';
+import { isTerminalStatus } from '@/lib/taskCompletion';
 import { safeLinkHref } from '@/lib/safeLink';
 import { createProjectColorResolver } from '@/lib/projectColors';
 /**
@@ -43,13 +46,10 @@ export interface ListCellContext {
   customFieldValues: ReturnType<typeof useTaskContext>['customFieldValues'];
 }
 
-const today = new Date();
-today.setHours(0, 0, 0, 0);
-
 /** Default date formatter, in the interface language ("3月31日", "Mar 31"). */
 const defaultFormatDate = (d?: string): string => {
   if (!d) return '—';
-  const dt = new Date(d);
+  const dt = localTaskDate(d);
   return Number.isFinite(dt.getTime()) ? monthDayLabel(dt) : '—';
 };
 
@@ -70,7 +70,7 @@ export function buildRenderCell(
     const reviewer = users.find(u => u.id === task.reviewerId);
     const project = allProjects.find(p => p.id === task.projectId);
     const isDone = status?.isDone;
-    const isOverdue = task.dueDate && new Date(task.dueDate) < today && !task.completedAt;
+    const isOverdue = !task.completedAt && !isTerminalStatus(status) && isTaskOverdue(task.dueDate);
 
     switch (key) {
       case 'taskKey':
@@ -308,12 +308,13 @@ export function useListColumns(options: UseListColumnsOptions) {
   );
 
   // Build renderCell — memoized, recreated only when context data changes
+  const day = useLocalDay();
   const renderCell = useMemo(
     () => buildRenderCell(
         { allTasks, statuses, users, allProjects, tags, sprints, taskDependencies, customFields, customFieldValues },
         formatDate,
       ),
-    [allTasks, statuses, users, allProjects, tags, sprints, taskDependencies, customFields, customFieldValues, formatDate],
+    [allTasks, statuses, users, allProjects, tags, sprints, taskDependencies, customFields, customFieldValues, formatDate, day],
   );
 
   return { columnConfig, renderCell, dynamicOptionalColumns };

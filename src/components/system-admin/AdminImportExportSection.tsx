@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { Tables } from '@/integrations/supabase/types';
+import { fetchBoardRows } from '@/lib/boardQueries';
 import { useTranslation } from 'react-i18next';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -49,38 +51,64 @@ function groupBy<T extends Record<string, unknown>>(arr: T[], key: string): Reco
   return result;
 }
 
+async function readCsvTables() {
+  const results = await Promise.all([
+    fetchBoardRows<Tables<'tasks'>>(options => supabase.from('tasks').select('*', options)),
+    fetchBoardRows<Tables<'members'>>(options => supabase.from('members').select('*', options)),
+    fetchBoardRows<Tables<'projects'>>(options => supabase.from('projects').select('*', options)),
+    fetchBoardRows<Tables<'statuses'>>(options => supabase.from('statuses').select('*', options)),
+    fetchBoardRows<Tables<'sprints'>>(options => supabase.from('sprints').select('*', options)),
+    fetchBoardRows<Tables<'comments'>>(options => supabase.from('comments').select('*', options)),
+    fetchBoardRows<Tables<'task_specs'>>(options => supabase.from('task_specs').select('*', options)),
+    fetchBoardRows<Tables<'task_checks'>>(options => supabase.from('task_checks').select('*', options)),
+    fetchBoardRows<Tables<'task_todos'>>(options => supabase.from('task_todos').select('*', options)),
+    fetchBoardRows<Tables<'task_deployments'>>(options => supabase.from('task_deployments').select('*', options)),
+    fetchBoardRows<Tables<'status_logs'>>(options => supabase.from('status_logs').select('*', options)),
+  ]);
+  for (const result of results) {
+    if (result.error || !result.data) throw new Error(result.error?.message || 'Incomplete export');
+  }
+  return results;
+}
+
+export async function readStableCsvTables() {
+  // A CSV is generated under the caller's RLS scope, never with server
+  // backup privileges. Detect drift across the independent browser requests.
+  const snapshot = await readCsvTables();
+  const check = await readCsvTables();
+  for (const [i, { data }] of snapshot.entries()) {
+    const current = check[i].data;
+    if (!data || !current || data.length !== current.length ||
+        data.some((row, index) => JSON.stringify(row) !== JSON.stringify(current[index]))) {
+      throw new Error('Export changed during read');
+    }
+  }
+  return snapshot;
+}
+
 const AdminImportExportSection = ({ currentMemberId, hasFeature, refreshAll }: AdminImportExportSectionProps) => {
   const { t } = useTranslation();
   const [exporting, setExporting] = useState(false);
+  const identityVersion = useRef(0);
+  useEffect(() => () => { identityVersion.current++; }, [currentMemberId]);
 
   const handleExport = async () => {
     try {
       setExporting(true);
-      const [tasksRes, membersRes, projectsRes, statusesRes, sprintsRes, commentsRes, specsRes, checksRes, todosRes, deploysRes, statusLogsRes] = await Promise.all([
-        supabase.from('tasks').select('*').order('created_at', { ascending: true }),
-        supabase.from('members').select('*'),
-        supabase.from('projects').select('*'),
-        supabase.from('statuses').select('*'),
-        supabase.from('sprints').select('*'),
-        supabase.from('comments').select('*').order('created_at', { ascending: true }),
-        supabase.from('task_specs').select('*'),
-        supabase.from('task_checks').select('*').order('sort_order', { ascending: true }),
-        supabase.from('task_todos').select('*').order('sort_order', { ascending: true }),
-        supabase.from('task_deployments').select('*'),
-        supabase.from('status_logs').select('*').order('changed_at', { ascending: true }),
-      ]);
-
-      const tasks = tasksRes.data || [];
-      const members = membersRes.data || [];
-      const projects = projectsRes.data || [];
-      const statuses = statusesRes.data || [];
-      const sprints = sprintsRes.data || [];
-      const comments = commentsRes.data || [];
-      const specs = specsRes.data || [];
-      const checks = checksRes.data || [];
-      const todos = todosRes.data || [];
-      const deploys = deploysRes.data || [];
-      const statusLogs = statusLogsRes.data || [];
+      const identity = identityVersion.current;
+      const [tasksRes, membersRes, projectsRes, statusesRes, sprintsRes, commentsRes, specsRes, checksRes, todosRes, deploysRes, statusLogsRes] = await readStableCsvTables();
+      if (identity !== identityVersion.current) return;
+      const tasks = tasksRes.data!.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+      const members = membersRes.data!;
+      const projects = projectsRes.data!;
+      const statuses = statusesRes.data!;
+      const sprints = sprintsRes.data!;
+      const comments = commentsRes.data!.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+      const specs = specsRes.data!;
+      const checks = checksRes.data!.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+      const todos = todosRes.data!.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+      const deploys = deploysRes.data!;
+      const statusLogs = statusLogsRes.data!.sort((a, b) => String(a.changed_at).localeCompare(String(b.changed_at)));
 
       const memberMap = Object.fromEntries(members.map(m => [m.id, m.name]));
       const projectMap = Object.fromEntries(projects.map(p => [p.id, p.name]));

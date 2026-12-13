@@ -47,7 +47,9 @@ const TaskCommentsTab = ({ detail }: Props) => {
   return (
     <div className="space-y-3">
       <CommentOrderSelect order={commentOrder} onChange={setCommentOrder} />
-      {taskComments.length === 0 && <p className="text-sm text-muted-foreground text-center py-6">{t('taskDetail.comments.empty')}</p>}
+      {detail.commentsStatus === 'loading' && <p role="status">{t('common.loading')}</p>}
+      {detail.commentsStatus === 'error' && <p role="alert">{t('common.loadFailed')} <button type="button" className="underline" onClick={detail.retryComments}>{t('common.retry')}</button></p>}
+      {detail.commentsStatus === 'ready' && taskComments.length === 0 && <p className="text-sm text-muted-foreground text-center py-6">{t('taskDetail.comments.empty')}</p>}
       {sortedComments.map(comment => {
         const user = users.find(u => u.id === comment.userId);
         const date = new Date(comment.createdAt);

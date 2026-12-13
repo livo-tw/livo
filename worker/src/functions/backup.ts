@@ -2,8 +2,7 @@
 // - POST /api/functions/scheduled-backup (requireMember ran; body {manual:true})
 // - runScheduledBackup(env, ctx): hourly cron entrypoint with the original
 //   backup_settings self-gating (enabled / backup_hour TW / interval_days).
-// Both paths are gated on a professional license, verified locally against
-// system_settings key='license' + env.LICENSE_SECRET (no dependency on rpc.ts).
+// Manual backup accepts any active license. Scheduled backup requires professional.
 
 import type { Context } from 'hono';
 import type { Ctx, Env, AppContext } from '../env';
@@ -13,20 +12,9 @@ import { rowToWire, nowIso, type TableMeta } from '../meta';
 import { checkLicense, checkProfessional } from '../license';
 import { resolveSlackToken } from './slack';
 
-// Exact table list from the original function (19 tables).
-const BACKUP_TABLES = [
-  'release_batches', 'release_commands', 'release_events', 'release_batch_projects', 'release_batch_tasks', 'release_outbox', 'release_slack_links', 'release_publications',
-  'approval_rules', 'approval_rule_steps', 'approval_requests', 'approval_actions', 'approval_events', 'approval_command_receipts',
-  'tasks', 'members', 'projects', 'statuses', 'sprints',
-      'task_deadline_history', 'task_reminder_preferences', 'task_work_events', 'task_work_receipts', 'sprint_task_history', 'sprint_command_receipts',
-  'product_lines', 'comments', 'task_specs', 'task_checks',
-  'task_todos', 'status_logs', 'task_deployments',
-  'member_manuals', 'notifications', 'backup_settings',
-  'activity_logs', 'task_attachments', 'user_column_configs', 'profiles',
-  'qa_issues', 'qa_commands', 'qa_comments', 'qa_events', 'qa_attachments', 'qa_slack_links', 'qa_restore_batches', 'qa_project_coordination','qa_coordination_commands',
-] as const;
+import { BACKUP_PAGE_SIZE, backupKeys, backupTables, finishSnapshot, type Backup } from '../backupSnapshot';
 
-const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const BACKUP_TABLES = backupTables('d1');
 const FALLBACK_META: TableMeta = { pk: 'id', clientAccess: 'full' };
 
 interface BackupSettingsRow {
@@ -53,25 +41,69 @@ export async function taskCommentBackupManifest(env: Pick<Env, 'DB'>, ws: string
     const row = await env.DB.prepare("SELECT count(*) AS retained FROM task_comment_uploads WHERE workspace_id=? AND state<>'aborted'").bind(ws).first<{retained:number}>();
     if (typeof row?.retained === 'number' && Number.isSafeInteger(row.retained) && row.retained >= 0) retainedMetadata = row.retained;
   } catch { /* An unknown inventory is explicitly unknown, never zero. */ }
+  return privateMediaManifest(retainedMetadata);
+}
+
+function privateMediaManifest(retainedMetadata: number | null) {
   return {kind:'task_comment_private_media',coveredByJsonBackup:false,requiresDatabaseAndPrivateStorageBackup:true,retainedMetadata,coverageKnown:retainedMetadata!==null,privateObjectBytesExcluded:true,excludedTables:['task_comment_uploads','task_comment_commands','task_comment_edit_commands'],commandReceiptsExcluded:true,commandReceiptsNeverReplayed:true};
 }
 
 // ── Core backup ───────────────────────────────────────────────────────────
 
-async function performBackup(env: Env, ws: string, isManual: boolean): Promise<BackupResult> {
-  const backup: Record<string, Record<string, unknown>[]> = {};
-  backup.kb_backup_manifest=[{status:'excluded_requires_server_backup',scope:'knowledge_pages_revisions_permissions_private_storage',complete_workspace_backup:false}];
-  backup.task_comment_backup_manifest=[await taskCommentBackupManifest(env,ws)];
-  for (const table of BACKUP_TABLES) {
-    if (!IDENT_RE.test(table)) continue; // defense in depth (list is static)
-    const meta = TABLES[table] ?? FALLBACK_META;
-    // Tenancy: a backup contains ONLY the requesting workspace's rows.
-    const res = await env.DB.prepare(`SELECT * FROM ${table} WHERE workspace_id = ?1`)
-      .bind(ws)
-      .all<Record<string, unknown>>();
-    backup[table] = (res.results || []).map((r) => rowToWire(r, meta));
+// The first count plans the batch size only. The counts used as evidence,
+// private coverage, and every exported row must share one D1 transaction.
+export async function readBackupSnapshot(env: Pick<Env, 'DB'>, ws: string) {
+  // D1 caps the number of terms in a compound SELECT. Use a single row
+  // of scalar subqueries rather than one UNION branch per table.
+  const fields = BACKUP_TABLES.map(table => `(SELECT COUNT(*) FROM ${table} WHERE workspace_id = ?1) AS "${table}"`);
+  fields.push("(SELECT COUNT(*) FROM task_comment_uploads WHERE workspace_id = ?1 AND state <> 'aborted') AS private_count");
+  const countQuery = env.DB.prepare('SELECT ' + fields.join(', ')).bind(ws);
+  type Row = Record<string, unknown>;
+  function countsFor(result: D1Result<Row>) {
+    if (!result?.success || result.results?.length !== 1) throw new Error('Backup counts unavailable');
+    const counts: Record<string, number> = {};
+    for (const name of [...BACKUP_TABLES, 'private_count']) {
+      const n = result.results[0][name];
+      if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) throw new Error('Invalid backup count: ' + name);
+      counts[name] = n;
+    }
+    return counts;
   }
-
+  const planned = countsFor(await countQuery.all<Row>());
+  const queries = [countQuery];
+  const pages: { table: string; offset: number }[] = [];
+  const backup: Backup = {};
+  for (const table of BACKUP_TABLES) {
+    backup[table] = [];
+    const order = backupKeys(table, 'd1').join(', ');
+    for (let offset = 0; offset < planned[table]; offset += BACKUP_PAGE_SIZE) {
+      queries.push(env.DB.prepare(`SELECT * FROM ${table} WHERE workspace_id = ?1 ORDER BY ${order} LIMIT ?2 OFFSET ?3`)
+        .bind(ws, BACKUP_PAGE_SIZE, offset));
+      pages.push({ table, offset });
+    }
+  }
+  const results = await env.DB.batch<Row>(queries);
+  if (results.length !== queries.length) throw new Error('Incomplete backup transaction');
+  const { private_count: retainedMetadata, ...counts } = countsFor(results[0]);
+  for (const table of BACKUP_TABLES) {
+    if (planned[table] !== counts[table]) throw new Error('Backup inventory changed: ' + table);
+  }
+  for (const [index, { table, offset }] of pages.entries()) {
+    const page = results[index + 1];
+    if (!page?.success || !Array.isArray(page.results) ||
+        page.results.length !== Math.min(BACKUP_PAGE_SIZE, counts[table] - offset) ||
+        page.results.some(row => row.workspace_id !== ws)) {
+      throw new Error('Backup page incomplete: ' + table + ' / ' + (1 + offset / BACKUP_PAGE_SIZE));
+    }
+    const meta = TABLES[table] ?? FALLBACK_META;
+    for (const row of page.results) {
+      const exported = rowToWire(row, meta);
+      if (table === 'release_outbox') delete exported.lease_owner;
+      backup[table].push(exported);
+    }
+    page.results.length = 0;
+  }
+  backup.task_comment_backup_manifest = [privateMediaManifest(retainedMetadata)];
   // Private evidence is represented by an explicit manifest, never by public URLs or upload tokens.
   // Pending multipart sessions/parts are operational reservations, not restorable business records.
   backup.qa_asset_manifest = (backup.qa_attachments || []).map((row) => ({
@@ -79,38 +111,48 @@ async function performBackup(env: Env, ws: string, isManual: boolean): Promise<B
     storage_key: row.storage_key, size: row.size, mime_type: row.mime_type,
   }));
 
-  const jsonContent = JSON.stringify(backup, null, 2);
+  const totalRecords = await finishSnapshot(backup, 'd1', counts);
+  return { backup, totalRecords };
+}
+
+export async function performBackup(env: Env, ws: string, isManual: boolean): Promise<BackupResult> {
+  const { backup, totalRecords } = await readBackupSnapshot(env, ws);
+  const jsonContent = JSON.stringify(backup);
   const now = new Date();
   const p2 = (v: number) => String(v).padStart(2, '0');
   const filename =
     `backup_${now.getUTCFullYear()}${p2(now.getUTCMonth() + 1)}${p2(now.getUTCDate())}` +
-    `_${p2(now.getUTCHours())}${p2(now.getUTCMinutes())}${p2(now.getUTCSeconds())}.json`;
+    `_${p2(now.getUTCHours())}${p2(now.getUTCMinutes())}${p2(now.getUTCSeconds())}_${crypto.randomUUID()}.json`;
 
   const bytes = new TextEncoder().encode(jsonContent);
   const fileSize = bytes.byteLength;
-  const totalRecords = Object.values(backup).reduce((sum, arr) => sum + arr.length, 0);
 
   // Tenants live under their own R2 prefix; storage_path stores the wire path
   // the frontend downloads with (it passes storage.ts's per-ws prefix check).
   const storagePath = ws === DEFAULT_WORKSPACE ? filename : `ws/${ws}/${filename}`;
-  await env.ATTACHMENTS.put(`backups/${storagePath}`, bytes, {
+  const stored = await env.ATTACHMENTS.put(`backups/${storagePath}`, bytes, {
+    onlyIf: { etagDoesNotMatch: '*' },
     httpMetadata: { contentType: 'application/json' },
   });
 
-  await env.DB
+  if (!stored || stored.size !== fileSize) throw new Error('Backup upload failed');
+  const history = await env.DB
     .prepare(
       'INSERT INTO backup_history (workspace_id, id, filename, file_size, storage_path, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
     )
     .bind(ws, crypto.randomUUID(), filename, fileSize, storagePath, nowIso())
     .run();
 
+  if (!history.success || history.meta.changes !== 1) throw new Error('Backup history unavailable');
+
   // Scheduled runs (not manual) record last_backup_at on every settings row
   // OF THIS WORKSPACE (original used .not('id','is',null) i.e. all rows).
   if (!isManual) {
-    await env.DB
+    const result = await env.DB
       .prepare('UPDATE backup_settings SET last_backup_at = ?1 WHERE workspace_id = ?2')
       .bind(now.toISOString(), ws)
       .run();
+    if (!result.success || !result.meta.changes) throw new Error('Backup settings update failed');
   }
 
   const slackNotified = await sendSlackNotification(env, ws, backup, filename, fileSize, totalRecords, now);
@@ -165,7 +207,7 @@ async function sendSlackNotification(
       : `${(fileSize / (1024 * 1024)).toFixed(1)} MB`;
 
     const tableSummary = Object.entries(backup)
-      .filter(([, rows]) => rows.length > 0)
+      .filter(([name, rows]) => BACKUP_TABLES.includes(name) && rows.length > 0)
       .map(([name, rows]) => `• ${name}: ${rows.length} 筆`)
       .join('\n');
 

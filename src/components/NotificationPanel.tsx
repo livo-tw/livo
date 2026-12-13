@@ -1,3 +1,4 @@
+import { fetchBoardRows } from '@/lib/boardQueries';
 import { isEventEnabled } from '@/lib/featureToggles';
 import { useState, useEffect, useRef, useCallback, useMemo, useId } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -71,6 +72,11 @@ function timeAgo(dateStr: string): string {
 // ── Component ────────────────────────────────────────────────────────────────
 
 const NotificationPanel = () => {
+  const { currentMemberId, realMemberId } = useAuthContext();
+  return <Inbox key={JSON.stringify([currentMemberId, realMemberId])} />;
+};
+
+const Inbox = () => {
   const { t } = useTranslation();
   const { currentMemberId } = useAuthContext();
   const { users } = useMemberContext();
@@ -122,26 +128,53 @@ const NotificationPanel = () => {
 
   // ── Data fetching ─────────────────────────────────────────────────────────
 
-  const fetchNotifications = useCallback(async (signal?: AbortSignal) => {
+  const [unread, setUnread] = useState<number | null>(null);
+  const [page, setPage] = useState(0);
+  const pageRef = useRef(0);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [marking, setMarking] = useState(false);
+  const markingRef = useRef(false);
+  const pageSize = 50;
+  const last = Math.max(0, Math.ceil(total / pageSize) - 1);
+
+  const fetchNotifications = useCallback(async (target = 0): Promise<void> => {
     notificationRead.current?.abort();
+    if (!currentMemberId) return;
     const request = new AbortController();
     notificationRead.current = request;
-    if (signal?.aborted) return;
-    signal?.addEventListener('abort', () => request.abort(), { once: true });
-    signal = request.signal;
-    const { data, error } = await supabase
-      .from('notifications')
-      .select('*')
-      .eq('recipient_id', currentMemberId)
-      .order('created_at', { ascending: false })
-      .limit(50);
-    if (error) {
-      console.error('[LIVO] NotificationPanel load failed:', error);
-      toast.error(t('notification.loadFailed'));
-      return;
-    }
-    if (data) {
-      if (signal?.aborted || memberScope.current !== currentMemberId) return;
+    const signal = request.signal;
+    pageRef.current = target;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const inbox = (head: boolean) => {
+        let query = supabase.from('notifications').select('*', { count: 'exact', head })
+          .eq('recipient_id', currentMemberId);
+        if (!qaEnabled) query = query.neq('type', 'qa_update');
+        if (!approvalsEnabled) query = query.neq('type', 'approval_requested').neq('type', 'approval_completed');
+        return query;
+      };
+      const [result, badge] = await Promise.all([
+        inbox(false).order('created_at', { ascending: false }).order('id', { ascending: false })
+          .range(target * pageSize, (target + 1) * pageSize - 1),
+        inbox(true).eq('is_read', false),
+      ]);
+      if (signal.aborted || memberScope.current !== currentMemberId) return;
+      if (result.error || badge.error || !result.data || result.count == null || badge.count == null)
+        throw new Error('Incomplete inbox');
+      if (target > 0 && target * pageSize >= result.count) {
+        void fetchNotifications(0);
+        return;
+      }
+      const data = result.data;
+      if (data.length !== Math.min(pageSize, Math.max(0, result.count - target * pageSize))
+          || data.some(row => row.recipient_id !== currentMemberId)) throw new Error('Incomplete page');
+      setPage(target);
+      setTotal(result.count);
+      setUnread(badge.count);
+      setLoading(false);
       const loaded = data.map(r => ({
         id: r.id,
         recipientId: r.recipient_id,
@@ -158,25 +191,48 @@ const NotificationPanel = () => {
         if (!signal?.aborted && memberScope.current === currentMemberId) setNotifications(previous => previous.map(notification => ({ ...notification,
           senderName: senderLabel(names, notification.senderId) || notification.senderName })));
       }).catch(() => { if (!signal?.aborted && memberScope.current === currentMemberId) toast.error(t('notification.loadFailed')); });
+    } catch {
+      if (signal.aborted || memberScope.current !== currentMemberId) return;
+      setLoading(false);
+      setUnread(null);
+      setFailed(true);
+      setNotifications([]);
     }
-  }, [currentMemberId, qaEnabled]);
+  }, [currentMemberId, qaEnabled, approvalsEnabled]);
 
   useEffect(() => {
-    const request = new AbortController();
-    setNotifications([]);
-    if (currentMemberId) void fetchNotifications(request.signal);
-    return () => { request.abort(); notificationRead.current?.abort(); };
-  }, [currentMemberId, fetchNotifications]);
+    void fetchNotifications();
+    return () => notificationRead.current?.abort();
+  }, [fetchNotifications]);
 
   // ── Realtime subscription + browser notification ──────────────────────────
 
   useEffect(() => {
     let active = true;
     const request = new AbortController();
+    if (!currentMemberId) return;
+    // A single bulk read action can generate one UPDATE per notice. Coalesce
+    // page/count refreshes, while browser notifications remain per insertion.
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const scheduleRefresh = () => {
+      if (pending !== undefined || markingRef.current) return;
+      pending = setTimeout(() => {
+        pending = undefined;
+        if (active && !markingRef.current && memberScope.current === currentMemberId) {
+          void fetchNotifications(pageRef.current);
+        }
+      }, 150);
+    };
     const channel = supabase
       .channel('notifications-rt')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, (payload) => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, (payload) => {
         if (!active || request.signal.aborted || memberScope.current !== currentMemberId) return;
+        if (payload.eventType && payload.eventType !== 'INSERT') {
+          const record = payload.eventType === 'DELETE' ? payload.old : payload.new;
+          const recipient = (record as { recipient_id?: string } | undefined)?.recipient_id;
+          if (!recipient || recipient === currentMemberId) scheduleRefresh();
+          return;
+        }
         const r = payload.new as { id: string; recipient_id: string; sender_id: string; type: string; task_id: string; content: string; is_read: boolean; created_at: string };
         if (r.recipient_id === currentMemberId && isEventEnabled(r.type, approvalsEnabled) && (r.type !== 'qa_update' || qaEnabled)) {
           const newNotif: Notification = {
@@ -184,7 +240,7 @@ const NotificationPanel = () => {
             type: r.type, taskId: r.task_id, content: r.content,
             isRead: r.is_read, createdAt: r.created_at,
           };
-          setNotifications(prev => [newNotif, ...prev]);
+          scheduleRefresh();
 
           const action = notificationAction(r.type, r.content || '');
           const announce = (label?: string) => {
@@ -202,8 +258,8 @@ const NotificationPanel = () => {
         }
       })
       .subscribe();
-    return () => { active = false; request.abort(); supabase.removeChannel(channel); };
-  }, [approvalsEnabled, qaEnabled, currentMemberId, sendNotification]);
+    return () => { active = false; clearTimeout(pending); request.abort(); supabase.removeChannel(channel); };
+  }, [approvalsEnabled, qaEnabled, currentMemberId, sendNotification, fetchNotifications]);
 
   // ── Close on click outside ────────────────────────────────────────────────
 
@@ -229,33 +285,46 @@ const NotificationPanel = () => {
 
   // ── Actions ───────────────────────────────────────────────────────────────
 
-  const unreadCount = notifications.filter(n => !n.isRead).length;
+  const unreadCount = unread ?? 0;
 
-  const markAllRead = async () => {
-    const unreadIds = notifications.filter(n => !n.isRead).map(n => n.id);
-    if (unreadIds.length === 0) return;
+  const markRead = async (id?: string) => {
+    if (!currentMemberId || markingRef.current) return;
+    markingRef.current = true;
+    const active = () => memberScope.current === currentMemberId && !notificationRead.current?.signal.aborted;
+    setMarking(true);
     try {
-      const { error } = await supabase.from('notifications').update({ is_read: true }).in('id', unreadIds);
-      if (error) { console.error('[NotificationPanel] markAllRead failed:', error.message); return; }
-      setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
-    } catch (err: any) {
-      toast.error(t('error.operationFailed'));
-      console.error(err);
+      let ids: string[];
+      if (id) ids = [id];
+      else {
+        // Freeze the visible unread IDs before writing. A later arrival must stay unread.
+        const result = await fetchBoardRows(options => supabase.from('notifications')
+          .select('id,type', options).eq('recipient_id', currentMemberId).eq('is_read', false));
+        if (result.error || !result.data) throw new Error('Incomplete unread selection');
+        ids = result.data.filter(row => isEventEnabled(row.type, approvalsEnabled)
+          && (row.type !== 'qa_update' || qaEnabled)).map(row => row.id);
+      }
+      for (let i = 0; i < ids.length; i += 50) {
+        if (!active()) return;
+        const batch = ids.slice(i, i + 50);
+        const { data, error } = await supabase.from('notifications').update({ is_read: true })
+          .eq('recipient_id', currentMemberId).in('id', batch).select('id');
+        if (error || data?.length !== batch.length) throw new Error('Incomplete update');
+      }
+    } catch {
+      if (active()) toast.error(t('error.operationFailed'));
+    } finally {
+      markingRef.current = false;
+      if (active()) {
+        setMarking(false);
+        void fetchNotifications(pageRef.current);
+      }
     }
   };
 
   const handleClick = (n: Notification) => {
     const qa = n.type === 'qa_update' ? parseQaNotification(n.content) : null;
     if (n.type === 'qa_update' && (!qaEnabled || !qa)) return;
-    if (!n.isRead) {
-      Promise.resolve(supabase.from('notifications').update({ is_read: true }).eq('id', n.id)).then(({ error }) => {
-        if (error) { console.error('[NotificationPanel] markRead failed:', error.message); return; }
-        setNotifications(prev => prev.map(x => x.id === n.id ? { ...x, isRead: true } : x));
-      }).catch((err: any) => {
-        toast.error(t('error.operationFailed'));
-        console.error(err);
-      });
-    }
+    if (!n.isRead) void markRead(n.id);
     if (qa) {
       const url = new URL(window.location.href); url.searchParams.set('qa', qa.issueId);
       window.history.replaceState({}, '', url.toString());
@@ -330,14 +399,16 @@ const NotificationPanel = () => {
                 </button>
               )}
               {unreadCount > 0 && (
-                <button onClick={markAllRead} className="min-h-11 md:min-h-0 text-[13px] text-primary hover:underline font-medium">
+                <button disabled={marking || loading} onClick={() => void markRead()} className="min-h-11 md:min-h-0 text-[13px] text-primary hover:underline font-medium">
                   {t('notification.markAllRead')}
                 </button>
               )}
             </div>
           </div>
           <div className="min-h-0 flex-1 md:max-h-[420px] overflow-y-auto overscroll-contain">
-            {notifications.length === 0 ? (
+            {failed ? (
+              <div role="alert" className="p-4 text-sm">{t('notification.loadFailed')} <button onClick={() => void fetchNotifications(pageRef.current)} className="underline">{t('common.retry')}</button></div>
+            ) : loading && !notifications.length ? <p role="status" className="p-4">{t('common.loading')}</p> : notifications.length === 0 ? (
               <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
                 <div className="w-12 h-12 rounded-full bg-muted flex items-center justify-center">
                   <Bell size={22} className="text-muted-foreground" aria-hidden="true" />
@@ -397,6 +468,14 @@ const NotificationPanel = () => {
               })
             )}
           </div>
+          {total > pageSize && !failed && (
+            <div className="flex items-center justify-between gap-2 border-t px-3 text-sm">
+              <button className="min-h-11 disabled:opacity-50" disabled={loading || page === 0} onClick={() => void fetchNotifications(page - 1)}>{t('notification.previousPage')}</button>
+              <span>{page + 1} / {last + 1}</span>
+              <button className="min-h-11 disabled:opacity-50" disabled={loading || page === last} onClick={() => void fetchNotifications(page + 1)}>{t('notification.nextPage')}</button>
+              <button className="min-h-11 disabled:opacity-50" disabled={loading || page === last} onClick={() => void fetchNotifications(last)}>{t('notification.lastPage')}</button>
+            </div>
+          )}
         </div>
         </>
       )}

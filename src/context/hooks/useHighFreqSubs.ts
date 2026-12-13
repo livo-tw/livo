@@ -1,10 +1,11 @@
+import { isCommentIndexRow, mapCommentIndex, type CommentIndex } from '@/lib/commentQueries';
 import { useEffect, useRef } from 'react';
 import { supabase, USING_MOCK_BACKEND } from '@/integrations/supabase/client';
 import { taskCommentClient } from '@/lib/taskCommentClient';
 import { fetchBoardRows, type BoardTaskEvent } from '@/lib/boardQueries';
-import type { Task, TaskDeployment, Comment, TaskSpec, TaskCheck, TaskTodo } from '@/types';
+import type { Task, TaskDeployment, TaskSpec, TaskCheck, TaskTodo } from '@/types';
 import {
-  mapTask, mapComment, mapTaskSpec, mapTaskCheck, mapTaskTodo,
+  mapTask, mapTaskSpec, mapTaskCheck, mapTaskTodo,
   type TaskTagRow,
 } from '../mappers';
 
@@ -12,7 +13,7 @@ export interface HighFreqSubsDeps {
   setAllTasks: React.Dispatch<React.SetStateAction<Task[]>>;
   recordBoardTaskEvent: (event: BoardTaskEvent) => void;
   setSelectedTask: (fn: (prev: Task | null) => Task | null) => void;
-  setComments: React.Dispatch<React.SetStateAction<Comment[]>>;
+  setComments: React.Dispatch<React.SetStateAction<CommentIndex[]>>;
   setTaskSpecs: React.Dispatch<React.SetStateAction<TaskSpec[]>>;
   setTaskChecks: React.Dispatch<React.SetStateAction<TaskCheck[]>>;
   setTaskTodos: React.Dispatch<React.SetStateAction<TaskTodo[]>>;
@@ -76,7 +77,8 @@ export function useHighFreqSubs(deps: HighFreqSubsDeps) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, (payload) => {
         queueAttachmentSummary((payload.eventType==='DELETE'?payload.old:payload.new as {task_id?:string})?.task_id);
         if (payload.eventType === 'INSERT') {
-          const newComment = mapComment(payload.new);
+          if (!isCommentIndexRow(payload.new)) return;
+          const newComment = mapCommentIndex(payload.new);
           deps.setComments(prev => {
             if (prev.find(c => c.id === newComment.id)) return prev;
             return [...prev, newComment];
@@ -86,7 +88,8 @@ export function useHighFreqSubs(deps: HighFreqSubsDeps) {
             t.id === taskId ? { ...t, commentCount: t.commentCount + 1 } : t
           ));
         } else if (payload.eventType === 'UPDATE') {
-          const updated = mapComment(payload.new);
+          if (!isCommentIndexRow(payload.new)) return;
+          const updated = mapCommentIndex(payload.new);
           deps.setComments(prev => prev.map(c => c.id === updated.id ? updated : c));
         } else if (payload.eventType === 'DELETE') {
           const deletedId = (payload.old as { id: string; task_id: string }).id;

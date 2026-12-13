@@ -1,20 +1,25 @@
 import type { supabase } from '@/integrations/supabase/client';
-import type { Tables } from '@/integrations/supabase/types';
+import type { Comment } from '@/types';
+import { fetchBoardRows } from './boardQueries';
 
-type CommentQueryResult = { data: Tables<'comments'>[] | null; error: { message: string } | null };
+type IndexRow = { id: string; task_id: string; user_id: string; created_at: string };
+export function isCommentIndexRow(row: Record<string, unknown>): row is IndexRow {
+  return typeof row.id === 'string' && typeof row.task_id === 'string'
+    && typeof row.user_id === 'string' && typeof row.created_at === 'string';
+}
+export type CommentIndex = Pick<Comment, 'id' | 'taskId' | 'userId' | 'createdAt'>;
 
-/** Read every comment visible through RLS, including rows beyond the API page limit. */
-export async function fetchComments(db: typeof supabase): Promise<CommentQueryResult> {
-  const rows: Tables<'comments'>[] = [];
-  const pageSize = 200;
-  for (let offset = 0; ; offset += pageSize) {
-    const query = db.from('comments').select('*').order('id');
-    // The local demo returns its complete in-memory table and has no range API.
-    if (typeof query.range !== 'function') return await query;
-    const result = await query.range(offset, offset + pageSize - 1);
-    if (result.error) return { data: null, error: result.error };
-    const page = result.data ?? [];
-    rows.push(...page);
-    if (page.length < pageSize) return { data: rows, error: null };
-  }
+export function mapCommentIndex(row: IndexRow): CommentIndex {
+  return { id: row.id, taskId: row.task_id, userId: row.user_id, createdAt: row.created_at };
+}
+
+// Member statistics and realtime invalidation only need identifiers and time.
+export function fetchCommentIndex(db: typeof supabase) {
+  return fetchBoardRows<IndexRow>(options => db.from('comments').select('id,task_id,user_id,created_at', options));
+}
+
+// Only the open task needs bodies and legacy attachment metadata. Keep the
+// task predicate on every page and let the backend enforce RLS/workspace scope.
+export function fetchComments(db: typeof supabase, taskId: string) {
+  return fetchBoardRows(options => db.from('comments').select('*', options).eq('task_id', taskId));
 }

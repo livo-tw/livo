@@ -100,6 +100,16 @@ describe('general task board touch interaction', () => {
     await act(async () => { end(target, x); });
   };
 
+  it('keeps the deadline and relative badge in sync across local midnight', () => {
+    vi.setSystemTime(new Date(2026, 11, 13, 23, 59, 59));
+    state.tasks = [{ ...task, dueDate: '2026-12-13' }];
+    mount();
+    expect(screen.getByText('12/13')).not.toHaveClass('text-destructive');
+    expect(screen.getByText('task.dueToday')).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(1_001); });
+    expect(screen.getByText('12/13')).toHaveClass('text-destructive');
+    expect(screen.getByText('task.overdueDays')).toBeInTheDocument();
+  });
   it('opens the current standup project with a clean filter and restores the regular board filter on exit', () => {
     const review = { ...task, id: 'review-task', taskKey: 'EX-3', title: 'Card to review', assigneeId: 'another-member', reviewerId: 'example-member' };
     state.tasks = [task, otherTask, review];

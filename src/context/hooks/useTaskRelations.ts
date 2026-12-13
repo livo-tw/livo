@@ -1,3 +1,4 @@
+import { persistCustomRequirement } from '@/lib/requiredFieldSettings';
 import { useCallback, useMemo, useRef } from 'react';
 import i18n from '@/i18n';
 import { supabase } from '@/integrations/supabase/client';
@@ -49,7 +50,17 @@ export function useTaskRelations({
     return { ...field, id, createdAt: new Date().toISOString() };
   }, [refreshCustomFields]);
 
-  const updateCustomField = useCallback(async (fieldId: string, updates: Partial<CustomField>) => {
+  const updateCustomField = useCallback(async (fieldId: string, updates: Partial<CustomField>, requirement?: { projectId: string; active: () => boolean }) => {
+    const active = () => currentActor.current === currentMemberId && (!requirement || requirement.active());
+    if (!active()) throw new Error('Settings session changed');
+    if (requirement) {
+      if (typeof updates.isRequired !== 'boolean') throw new Error('Missing required flag');
+      await persistCustomRequirement(fieldId, requirement.projectId, updates.isRequired, active);
+      if (!active()) throw new Error('Settings session changed');
+      setCustomFields(prev => prev.map(f => f.id === fieldId && f.projectId === requirement.projectId
+        ? { ...f, isRequired: updates.isRequired! } : f));
+      return;
+    }
     const dbUpdates: Record<string, unknown> = {};
     if ('fieldName' in updates) dbUpdates.field_name = updates.fieldName;
     if ('fieldType' in updates) dbUpdates.field_type = updates.fieldType;
@@ -58,17 +69,19 @@ export function useTaskRelations({
     if ('defaultValue' in updates) dbUpdates.default_value = updates.defaultValue || null;
     if ('sortOrder' in updates) dbUpdates.sort_order = updates.sortOrder;
     if (Object.keys(dbUpdates).length === 0) return;
-    const { error } = await supabase.from('custom_fields').update(dbUpdates).eq('id', fieldId);
-    if (error) { toast.error(i18n.t('error.updateFailed') + error.message); return; }
+    const { data, error } = await supabase.from('custom_fields').update(dbUpdates).eq('id', fieldId).select('id').maybeSingle();
+    if (error) throw error;
+    if (!data || !active()) throw new Error('Field unavailable');
     setCustomFields(prev => prev.map(f => f.id === fieldId ? { ...f, ...updates } : f));
-  }, [setCustomFields]);
+  }, [setCustomFields, currentMemberId]);
 
   const deleteCustomField = useCallback(async (fieldId: string) => {
-    const { error } = await supabase.from('custom_fields').delete().eq('id', fieldId);
-    if (error) { toast.error(i18n.t('error.deleteFailed') + error.message); return; }
+    const { data, error } = await supabase.from('custom_fields').delete().eq('id', fieldId).select('id').maybeSingle();
+    if (error) throw error;
+    if (!data || currentActor.current !== currentMemberId) throw new Error('Field unavailable');
     setCustomFields(prev => prev.filter(f => f.id !== fieldId));
     setCustomFieldValues(prev => prev.filter(v => v.fieldId !== fieldId));
-  }, [setCustomFields, setCustomFieldValues]);
+  }, [setCustomFields, setCustomFieldValues, currentMemberId]);
 
   const upsertCustomFieldValue = useCallback(async (taskId: string, fieldId: string, value: Partial<TaskCustomFieldValue>) => {
     const existing = customFieldValues.find(v => v.taskId === taskId && v.fieldId === fieldId);

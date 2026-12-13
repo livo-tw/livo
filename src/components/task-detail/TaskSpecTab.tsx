@@ -302,6 +302,8 @@ const TaskSpecTab = ({ detail }: Props) => {
           </div>
         )}
         {fileUploading && <p className="text-xs text-primary text-center mt-2">{t('common.uploading')}</p>}
+        {detail.attachmentStatus === 'loading' && <p role="status">{t('common.loading')}</p>}
+        {detail.attachmentStatus === 'error' && <p role="alert">{t('common.loadFailed')} <button type="button" className="underline" onClick={() => void detail.loadAttachments(task.id)}>{t('common.retry')}</button></p>}
         {attachments.length > 0 && (
           <div className="mt-2 space-y-2">
             {(() => {

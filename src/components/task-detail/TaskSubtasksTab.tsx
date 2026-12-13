@@ -1,3 +1,6 @@
+import { isTaskOverdue, localTaskDate } from '@/lib/taskDueDate';
+import { useLocalDay } from '@/hooks/useLocalDay';
+import { isTerminalStatus } from '@/lib/taskCompletion';
 import { Plus, Trash2, FileText } from 'lucide-react';
 import { ColoredStatusSelect } from '@/components/ui/colored-status-select';
 import { supabase } from '@/integrations/supabase/client';
@@ -20,6 +23,7 @@ type Props = { detail: TaskDetailState };
 const TaskSubtasksTab = ({ detail }: Props) => {
   const { t } = useTranslation();
   const { confirm, ConfirmDialog } = usePortalConfirmDialog();
+  useLocalDay();
   const statusGate = useStatusChangeGate();
   const announcements = useTaskAnnouncements();
   const { requiredFields, openCreateSubtask } = useUIContext();
@@ -85,7 +89,8 @@ const TaskSubtasksTab = ({ detail }: Props) => {
           const subAssignee = users.find(u => u.id === sub.assigneeId);
           const isDone = subStatus?.isDone ?? false;
           const isStatusPickerOpen = subtaskStatusPickerId === sub.id;
-          const isSubOverdue = sub.dueDate && new Date(sub.dueDate) < new Date() && !sub.completedAt;
+          const due = sub.dueDate ? localTaskDate(sub.dueDate) : null;
+          const isSubOverdue = !sub.completedAt && !isTerminalStatus(subStatus) && isTaskOverdue(sub.dueDate);
           return (
             <div
               key={sub.id}
@@ -129,7 +134,7 @@ const TaskSubtasksTab = ({ detail }: Props) => {
               </div>
               {sub.dueDate && (
                 <span className={`text-[10px] flex-shrink-0 ${isSubOverdue ? 'text-destructive font-semibold' : 'text-muted-foreground'}`}>
-                  {new Date(sub.dueDate).getMonth() + 1}/{new Date(sub.dueDate).getDate()}
+                  {due && `${due.getMonth() + 1}/${due.getDate()}`}
                 </span>
               )}
               {subAssignee && (

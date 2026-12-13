@@ -1,3 +1,4 @@
+import { isTaskOverdue, overdueDays } from '@/lib/taskDueDate';
 import { Task, Status } from '@/types';
 import {
   format,
@@ -68,19 +69,12 @@ export function generateReportContent(opts: GenerateReportOptions): GeneratedRep
     t => doneIds.includes(t.statusId) && inPeriod(t.completedAt),
   );
   const inProgressAll = myTasks.filter(t => !terminalIds.includes(t.statusId));
-  const overdue = inProgressAll.filter(t => {
-    if (!t.dueDate) return false;
-    try {
-      return parseISO(t.dueDate) < today;
-    } catch {
-      return false;
-    }
-  });
+  const overdue = inProgressAll.filter(t => !t.completedAt && isTaskOverdue(t.dueDate, today));
   const upcoming = inProgressAll.filter(t => {
     if (!t.dueDate) return false;
     try {
       const due = parseISO(t.dueDate);
-      return due >= today && due <= addDays(today, 3);
+      return !t.completedAt && !isTaskOverdue(t.dueDate, today) && due <= addDays(today, 3);
     } catch {
       return false;
     }
@@ -150,9 +144,7 @@ export function generateReportContent(opts: GenerateReportOptions): GeneratedRep
     if (overdue.length > 0) {
       lines.push(`${i18n.t('workReport.generator.overdue')}（${overdue.length}）`);
       overdue.forEach(t => {
-        const daysLate = Math.floor(
-          (today.getTime() - parseISO(t.dueDate!).getTime()) / 86400000,
-        );
+        const daysLate = overdueDays(t.dueDate!, today);
         lines.push(`• [${t.taskKey}] ${t.title}（${i18n.t('workReport.generator.overdueDays', { count: daysLate })}）`);
       });
       lines.push('');

@@ -1,3 +1,4 @@
+import { fetchBoardRows } from './boardQueries';
 import { supabase } from '@/integrations/supabase/client';
 import { fromTable } from './supabaseQuery';
 import { resolveFeatureToggles, type FeatureKey } from './featureToggles';
@@ -8,25 +9,23 @@ export interface PendingFeatureApproval extends ApprovalRequest {
 }
 
 export async function fetchPendingFeatureApprovals(): Promise<PendingFeatureApproval[]> {
-  const pending: PendingFeatureApproval[] = [];
-  const pageSize = 200;
-  for (let offset = 0; ; offset += pageSize) {
-    const result = await fromTable(supabase, 'approval_requests').select('*')
-      .eq('status', 'pending').order('id').range(offset, offset + pageSize - 1);
-    if (result.error) throw result.error;
-    const requests = (result.data ?? []) as ApprovalRequest[];
-    if (requests.length) {
-      const tasks = await supabase.from('tasks').select('id, task_key, title')
-        .in('id', [...new Set(requests.map(request => request.task_id))]);
-      if (tasks.error) throw tasks.error;
-      for (const request of requests) {
-        const task = tasks.data?.find(task => task.id === request.task_id);
-        if (!task) throw new Error('A pending approval task could not be loaded');
-        pending.push({ ...request, task });
-      }
-    }
-    if (requests.length < pageSize) return pending;
+  const { data: requests, error } = await fetchBoardRows<ApprovalRequest>(options =>
+    fromTable(supabase, 'approval_requests').select('*', options).eq('status', 'pending'));
+  if (error || !requests) throw error ?? new Error('Pending approvals unavailable');
+  const taskIds = [...new Set(requests.map(request => request.task_id))];
+  const tasks = new Map<string, PendingFeatureApproval['task']>();
+  for (let offset = 0; offset < taskIds.length; offset += 40) {
+    const ids = taskIds.slice(offset, offset + 40);
+    const result = await fetchBoardRows(options =>
+      supabase.from('tasks').select('id, task_key, title', options).in('id', ids));
+    if (result.error || !result.data) throw result.error ?? new Error('Approval tasks unavailable');
+    for (const task of result.data) tasks.set(task.id, task);
   }
+  return requests.map(request => {
+    const task = tasks.get(request.task_id);
+    if (!task) throw new Error('A pending approval task could not be loaded');
+    return { ...request, task };
+  });
 }
 
 export async function loadFeatureToggles() {

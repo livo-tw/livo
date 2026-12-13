@@ -7,6 +7,125 @@ import { randomUUID } from '@/lib/generateId';
 
 const EMPTY_DETAILS = { error: null as string | null, attachments: [] as KnowledgeAttachment[], revisions: [] as KnowledgeRevision[], comments: [] as KnowledgeComment[] };
 
+// Keep full-text search local, but fetch subsequent bodies only when a
+// version changes. Membership is always determined by a fresh authorized read.
+async function directory(previous: KnowledgePage[]) {
+  const previousById = new Map(previous.map(p => [p.id, p]));
+  const all: KnowledgePage[] = [];
+  let cursor = '';
+  let expected: number | null = null;
+  let received = 0;
+  for (;;) {
+    const countOption = cursor ? undefined : { count: 'exact' as const };
+    const query = previous.length
+      ? supabase.from('kb_pages').select('id,version,updated_at', countOption).order('id').limit(500)
+      : supabase.from('kb_pages').select('*', countOption).order('id').limit(500);
+    const { data, error, count } = await (cursor ? query.gt('id', cursor) : query);
+    if (error || !data) throw error || new Error('kb_load_failed');
+    if (previous.length) {
+      const changed = data.filter(row => {
+        const old = previousById.get(row.id);
+        return !old || old.version !== row.version || old.updated_at !== row.updated_at;
+      });
+      for (let start = 0; start < changed.length; start += 50) {
+        const ids = changed.slice(start, start + 50).map(row => row.id);
+        const full = await supabase.from('kb_pages').select('*').in('id', ids);
+        if (full.error || !full.data || full.data.length !== ids.length) throw full.error || new Error('kb_load_failed');
+        ids.forEach(id => previousById.delete(id));
+        full.data.forEach(row => previousById.set(row.id, row));
+      }
+      for (const { id } of data) {
+        const page = previousById.get(id);
+        if (page) all.push(page);
+      }
+    } else all.push(...data as KnowledgePage[]);
+    if (!cursor) expected = count ?? null;
+    received += data.length;
+    if (expected === null ? data.length < 500 : received === expected) break;
+    if (!data.length || (expected !== null && received > expected)) throw new Error('kb_load_failed');
+    const next = data[data.length - 1].id;
+    if (!next || next === cursor) throw new Error('kb_load_failed');
+    cursor = next;
+  }
+  return all.length === previous.length && all.every((p, i) => previous[i] === p) ? previous : all;
+}
+
+async function filesFor(pageId: string) {
+  const files: KnowledgeAttachment[] = [];
+  let cursor = '';
+  let expected: number | null = null;
+  let received = 0;
+  for (;;) {
+    const countOption = cursor ? undefined : { count: 'exact' as const };
+    let query = supabase.from('kb_attachments')
+      .select('id,page_id,file_name,file_size,file_type,storage_path,storage_bucket,uploaded_by,created_at', countOption)
+      .eq('page_id', pageId).order('id').limit(500);
+    if (cursor) query = query.gt('id', cursor);
+    const { data, error, count } = await query;
+    if (error || !data) throw error || new Error('kb_details_failed');
+    files.push(...data);
+    if (!cursor) expected = count ?? null;
+    received += data.length;
+    if (expected === null ? data.length < 500 : received === expected) break;
+    if (!data.length || (expected !== null && received > expected)) throw new Error('kb_details_failed');
+    const next = data[data.length - 1].id;
+    if (!next || next === cursor) throw new Error('kb_details_failed');
+    cursor = next;
+  }
+  return files.sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id));
+}
+
+async function threadFor(pageId: string, previous: KnowledgeComment[]) {
+  const comments: KnowledgeComment[] = [];
+  const cached = new Map(previous.map(c => [c.id, c]));
+  let cursor = '';
+  let expected: number | null = null;
+  let received = 0;
+  for (;;) {
+    const countOption = cursor ? undefined : { count: 'exact' as const };
+    const query = previous.length
+      ? supabase.from('kb_comments').select('id,updated_at', countOption).eq('page_id', pageId).order('id').limit(500)
+      : supabase.from('kb_comments').select('*', countOption).eq('page_id', pageId).order('id').limit(500);
+    const { data, error, count } = await (cursor ? query.gt('id', cursor) : query);
+    if (error || !data) throw error || new Error('kb_details_failed');
+    if (previous.length) {
+      const changes: string[] = [];
+      for (const row of data) {
+        const old = cached.get(row.id);
+        if (old && old.updated_at === row.updated_at) comments.push(old);
+        else changes.push(row.id);
+      }
+      for (let at = 0; at < changes.length; at += 50) {
+        const full = await supabase.from('kb_comments').select('*').eq('page_id', pageId).in('id', changes.slice(at, at + 50));
+        if (full.error || !full.data || full.data.length !== Math.min(50, changes.length - at)) throw full.error || new Error('kb_details_failed');
+        comments.push(...full.data);
+      }
+    } else comments.push(...data as KnowledgeComment[]);
+    if (!cursor) expected = count ?? null;
+    received += data.length;
+    if (expected === null ? data.length < 500 : received === expected) break;
+    if (!data.length || (expected !== null && received > expected)) throw new Error('kb_details_failed');
+    const next = data[data.length - 1].id;
+    if (!next || next === cursor) throw new Error('kb_details_failed');
+    cursor = next;
+  }
+  return comments.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+}
+
+async function historyFor(pageId: string, previous: KnowledgeRevision[]) {
+  // An immutable revision cannot change its body under the same id/version.
+  if (previous.length) {
+    const { data, error } = await supabase.from('kb_revisions').select('id,version')
+      .eq('page_id', pageId).order('version', { ascending: false }).limit(20);
+    if (error || !data) throw error || new Error('kb_details_failed');
+    if (data.length === previous.length && data.every((r, i) => previous[i].id === r.id && previous[i].version === r.version)) return previous;
+  }
+  const { data, error } = await supabase.from('kb_revisions').select('*')
+    .eq('page_id', pageId).order('version', { ascending: false }).limit(20);
+  if (error || !data) throw error || new Error('kb_details_failed');
+  return data;
+}
+
 /** Backend filtering is authoritative; local checks also discard stale, revoked data. */
 export function useKnowledgeBase(pageId: string | null, actor: KnowledgeActor | null) {
   const identity = JSON.stringify(actor);
@@ -18,29 +137,27 @@ export function useKnowledgeBase(pageId: string | null, actor: KnowledgeActor | 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const generation = useRef(0);
+  const cache = useRef(snapshot);
+  const detailCache = useRef(details);
   const refreshDirectory = useCallback(async (includeDetails: boolean) => {
     const ticket = ++generation.current;
     try {
-      const all: KnowledgePage[] = [];
-      let cursor = '';
-      for (;;) {
-        let query = supabase.from('kb_pages').select('*').order('id').limit(500);
-        if (cursor) query = query.gt('id', cursor);
-        const { data, error: failure } = await query;
-        if (failure) throw failure;
-        const batch = data || [];
-        all.push(...batch);
-        if (batch.length < 500) break;
-        cursor = batch[batch.length - 1].id;
-      }
+      const last = cache.current;
+      const all = await directory(last.identity === identity ? last.pages : []);
       if (ticket === generation.current) {
-        setSnapshot({ identity, pages: all, loaded: true });
+        if (all !== last.pages || !last.loaded || last.identity !== identity) {
+          cache.current = { identity, pages: all, loaded: true };
+          setSnapshot(cache.current);
+        }
         setError(null);
         if (includeDetails) reloadDetails();
       }
     } catch (failure) {
       if (ticket === generation.current) {
-        setSnapshot({ identity, pages: [], loaded: true }); setDetails({ identity, pageId: null, ...EMPTY_DETAILS });
+        cache.current = { identity, pages: [], loaded: false };
+        detailCache.current = { identity, pageId: null, ...EMPTY_DETAILS };
+        setSnapshot(cache.current);
+        setDetails(detailCache.current);
         setError(failure instanceof Error ? failure.message : 'kb_load_failed');
       }
     } finally { if (ticket === generation.current) setLoading(false); }
@@ -49,7 +166,16 @@ export function useKnowledgeBase(pageId: string | null, actor: KnowledgeActor | 
   useEffect(() => {
     setLoading(true);
     void refresh();
-    const reload = () => { if (document.visibilityState !== 'hidden') void refresh(); };
+    // Browsers fire focus and visibilitychange together. Coalesce the
+    // same turn only, never skip a later access check on a time-based TTL.
+    let queued = false;
+    let alive = true;
+    const reload = () => {
+      if (queued || document.visibilityState === 'hidden') return;
+      queued = true;
+      queueMicrotask(() => { queued = false; if (alive) void refresh(); });
+    };
+    window.addEventListener('online', reload);
     window.addEventListener('focus', reload);
     document.addEventListener('visibilitychange', reload);
     // A revoked reader may no longer receive RLS-filtered events.
@@ -57,6 +183,8 @@ export function useKnowledgeBase(pageId: string | null, actor: KnowledgeActor | 
     const channel = supabase.channel('knowledge-pages').on('postgres_changes',
       { event: '*', schema: 'public', table: 'kb_pages' }, () => { void refresh(); }).subscribe();
     return () => {
+      alive = false;
+      window.removeEventListener('online', reload);
       generation.current++; window.clearInterval(timer);
       window.removeEventListener('focus', reload); document.removeEventListener('visibilitychange', reload);
       void supabase.removeChannel(channel);
@@ -72,33 +200,26 @@ export function useKnowledgeBase(pageId: string | null, actor: KnowledgeActor | 
   useEffect(() => {
     let alive = true;
     let loadGeneration = 0;
-    setDetails({ identity, pageId, ...EMPTY_DETAILS });
+    if (!readable || !pageId || detailCache.current.identity !== identity || detailCache.current.pageId !== pageId) {
+      detailCache.current = { identity, pageId, ...EMPTY_DETAILS };
+      setDetails(detailCache.current);
+    }
     if (!pageId || !readable) return;
     const load = async () => {
       const ticket = ++loadGeneration;
       try {
-        const [files, history, discussion] = await Promise.all([
-          supabase.from('kb_attachments').select('*').eq('page_id', pageId).order('created_at', { ascending: false }),
-          supabase.from('kb_revisions').select('*').eq('page_id', pageId).order('version', { ascending: false }).limit(20),
-          (async () => {
-            const comments: KnowledgeComment[] = []; let cursor = '';
-            for (;;) {
-              let query = supabase.from('kb_comments').select('*').eq('page_id', pageId).order('id').limit(500);
-              if (cursor) query = query.gt('id', cursor);
-              const result = await query;
-              if (result.error) throw result.error;
-              const batch = result.data || []; comments.push(...batch);
-              if (batch.length < 500) break;
-              cursor = batch[batch.length - 1].id;
-            }
-            return comments.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-          })(),
+        const previous = detailCache.current;
+        const [attachments, revisions, comments] = await Promise.all([
+          filesFor(pageId), historyFor(pageId, previous.revisions), threadFor(pageId, previous.comments),
         ]);
-        if (files.error || history.error) throw files.error || history.error;
-        if (alive && ticket === loadGeneration) setDetails({ identity, pageId, error: null, attachments: files.data || [], revisions: history.data || [], comments: discussion });
+        if (alive && ticket === loadGeneration) {
+          detailCache.current = { identity, pageId, error: null, attachments, revisions, comments };
+          setDetails(detailCache.current);
+        }
       } catch {
         if (alive && ticket === loadGeneration) {
-          setDetails({ identity, pageId, ...EMPTY_DETAILS, error: 'kb_details_failed' });
+          detailCache.current = { identity, pageId, ...EMPTY_DETAILS, error: 'kb_details_failed' };
+          setDetails(detailCache.current);
           // Recheck the authoritative directory in case access changed. Do not
           // trigger another details load from the failure's own revalidation.
           void refreshDirectory(false);

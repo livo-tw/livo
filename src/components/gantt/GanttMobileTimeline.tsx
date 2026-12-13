@@ -1,3 +1,4 @@
+import { localTaskDate } from '@/lib/taskDueDate';
 import { useState } from 'react';
 import { format } from 'date-fns';
 import { ChevronDown, ChevronRight } from 'lucide-react';
@@ -27,7 +28,7 @@ function getTimeProgress(task: EnrichedTask, cat: StatusCategory): number {
   const today = new Date();
   const start = new Date(task.startedAt || task.createdAt);
   if (!task.dueDate) return cat === 'overdue' ? 100 : 30;
-  const end = new Date(task.dueDate);
+  const end = localTaskDate(task.dueDate);
   const total = end.getTime() - start.getTime();
   if (total <= 0) return 100;
   const elapsed = today.getTime() - start.getTime();

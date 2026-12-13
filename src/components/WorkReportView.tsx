@@ -1,3 +1,4 @@
+import { parseISO } from 'date-fns';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useWorkReport } from './work-report/useWorkReport';
@@ -15,9 +16,9 @@ const WorkReportView = () => {
     reportType, setReportType,
     anchor, setAnchor,
     title, content, setContent,
-    savedReport, setSavedReport,
+    savedReport,
     loading, saving, saveStatus,
-    history, showHistory, setShowHistory,
+    showHistory, setShowHistory,
     completedCount, inProgressCount, overdueCount,
     handleGenerate, handleSave, handleCopy,
   } = useWorkReport();
@@ -62,10 +63,10 @@ const WorkReportView = () => {
 
         {showHistory && (
           <WorkReportHistory
-            history={history}
-            onSelect={(report) => {
-              setSavedReport(report);
-              setContent(report.content);
+            memberId={currentMemberId}
+            reportType={reportType}
+            onSelect={(periodStart) => {
+              setAnchor(parseISO(periodStart));
               setShowHistory(false);
             }}
           />

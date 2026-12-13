@@ -19,7 +19,7 @@ const settings: Record<string, string> = { SUPABASE_URL: 'http://backend.example
   SUPABASE_ANON_KEY: 'anon-example', SUPABASE_SERVICE_ROLE_KEY: 'service-example' };
 const env = { get: (name: string) => settings[name] };
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200,
-  headers: { 'Content-Type': 'application/json' } });
+  headers: { 'Content-Type': 'application/json', ...(Array.isArray(value) ? { 'Content-Range': value.length ? `0-${value.length - 1}/${value.length}` : '*/0' } : {}) } });
 
 type Row = Record<string, unknown>;
 let card = issue(), active = true, missingIssue = false;

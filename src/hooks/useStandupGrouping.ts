@@ -1,3 +1,5 @@
+import { taskDaysRemaining } from '@/lib/taskDueDate';
+import { useLocalDay } from '@/hooks/useLocalDay';
 import { useMemo } from 'react';
 import i18n from '@/i18n';
 import type { User, Task, Project } from '@/types';
@@ -32,11 +34,7 @@ function getDueBucketLabels(): Record<DueBucket, string> {
 
 function getDueDateBucket(dueDate: string | undefined): DueBucket {
   if (!dueDate) return 'no_due';
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  const due = new Date(dueDate);
-  due.setHours(0, 0, 0, 0);
-  const diff = Math.floor((due.getTime() - now.getTime()) / 86_400_000);
+  const diff = taskDaysRemaining(dueDate);
   if (diff < 0)  return 'overdue';
   if (diff === 0) return 'today';
   if (diff <= 6)  return 'this_week';
@@ -194,6 +192,7 @@ export function useStandupGrouping(
   launch?: StandupLaunchSnapshot,
   includeReviewTasks = false,
 ) {
+  const day = useLocalDay();
   const groups = useMemo(
     () => {
       if (!launch) return groupMembers(members, tasks, projects, sortMode, getDuration, bufferSeconds, includeReviewTasks);
@@ -205,7 +204,7 @@ export function useStandupGrouping(
       return launch.settings.sortMode === 'by_member'
         ? defaults.sort((a, b) => compareMemberOrder(a.members[0], b.members[0])) : defaults;
     },
-    [members, tasks, projects, sortMode, getDuration, bufferSeconds, launch, includeReviewTasks],
+    [members, tasks, projects, sortMode, getDuration, bufferSeconds, launch, includeReviewTasks, day],
   );
 
   const flatQueue = useMemo<QueueItem[]>(() => {

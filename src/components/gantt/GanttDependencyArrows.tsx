@@ -1,3 +1,4 @@
+import { localTaskDate } from '@/lib/taskDueDate';
 import React, { useMemo } from 'react';
 import type { TaskDependency } from '@/types';
 import type { GanttGroup, GanttFlatRow, EnrichedTask } from './types';
@@ -30,7 +31,7 @@ function isDependencySatisfied(fromTask: EnrichedTask, toTask: EnrichedTask): bo
   if (fromTask.completedAt) return true;
 
   // Check if predecessor ends before or on dependent's start date
-  const fromEnd = fromTask.dueDate ? new Date(fromTask.dueDate) : null;
+  const fromEnd = fromTask.dueDate ? localTaskDate(fromTask.dueDate) : null;
   const toStart = new Date(toTask.startedAt || toTask.createdAt);
 
   if (fromEnd && fromEnd <= toStart) return true;

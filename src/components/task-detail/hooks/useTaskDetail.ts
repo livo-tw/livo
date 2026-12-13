@@ -1,3 +1,4 @@
+import { fetchBoardRows } from '@/lib/boardQueries';
 import { useState, useEffect, useReducer } from 'react';
 import { useUIContext } from '@/context/UIContext';
 import { useTaskContext } from '@/context/TaskContext';
@@ -231,42 +232,51 @@ export const useTaskDetail = () => {
   // Effects
   // ─────────────────────────────────────────────────────────────────────────
 
-  // Activity realtime subscription
+  // Read activity on demand and ignore events from closed tasks.
+  const [activityRead, setActivityRead] = useState<{ taskId: string; status: 'loading' | 'error' | 'ready' }>();
+  const [activityRetry, setActivityRetry] = useState(0);
+  useEffect(() => {
+    if (ui.activeTab !== 'activity' || !selectedTask) {
+      setActivityRead(undefined);
+      return;
+    }
+    const taskId = selectedTask.id;
+    let active = true;
+    let generation = 0;
+    const reload = async () => {
+      const ticket = ++generation;
+      setActivityRead({ taskId, status: 'loading' });
+      try {
+        const rows = await fetchTaskActivityLogs(taskId);
+        if (!active || ticket !== generation) return;
+        setTaskActivityLogs(rows);
+        setActivityRead({ taskId, status: 'ready' });
+      } catch {
+        if (active && ticket === generation) setActivityRead({ taskId, status: 'error' });
+      }
+    };
+    const channel = supabase.channel(`task-activity-${taskId}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'activity_logs', filter: `task_id=eq.${taskId}` },
+        () => { if (active) void reload(); })
+      .subscribe();
+    void reload();
+    return () => { active = false; supabase.removeChannel(channel); };
+  }, [ui.activeTab, selectedTask?.id, activityRetry]);
+
   useEffect(() => {
     if (!selectedTask) return;
+    let active = true;
     const taskId = selectedTask.id;
-    const activityChannel = supabase
-      .channel(`task-activity-${taskId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'activity_logs', filter: `task_id=eq.${taskId}` }, () => {
-        fetchTaskActivityLogs(taskId).then(setTaskActivityLogs);
-      })
-      .subscribe();
-    return () => { supabase.removeChannel(activityChannel); };
-  }, [selectedTask?.id]);
-
-  // On task change: reset UI state, refresh activity and tags
-  useEffect(() => {
-    if (selectedTask) {
-      dispatchUI({ type: 'RESET_FOR_TASK' });
-      fetchTaskActivityLogs(selectedTask.id).then(setTaskActivityLogs);
-      supabase.from('task_tags').select('tag_id').eq('task_id', selectedTask.id).then(({ data }) => {
-        if (data) {
-          const freshTagIds = (data as { tag_id: string }[]).map(tt => tt.tag_id);
-          const freshTagIdsOrUndef = freshTagIds.length > 0 ? freshTagIds : undefined;
-          const taskId = selectedTask.id;
-          setAllTasks(prev => prev.map(t => t.id === taskId ? { ...t, tagIds: freshTagIdsOrUndef } : t));
-          setSelectedTask(prev => prev && prev.id === taskId ? { ...prev, tagIds: freshTagIdsOrUndef } : prev);
-        }
+    dispatchUI({ type: 'RESET_FOR_TASK' });
+    void fetchBoardRows(options => supabase.from('task_tags').select('id,tag_id', options).eq('task_id', taskId))
+      .then(({ data }) => {
+        if (!active || !data) return;
+        const tagIds = data.length ? data.map(row => row.tag_id) : undefined;
+        setAllTasks(prev => prev.map(t => t.id === taskId ? { ...t, tagIds } : t));
+        setSelectedTask(prev => prev?.id === taskId ? { ...prev, tagIds } : prev);
       });
-    }
+    return () => { active = false; };
   }, [selectedTask?.id]);
-
-  // Re-fetch activity when switching to activity tab
-  useEffect(() => {
-    if (ui.activeTab === 'activity' && selectedTask) {
-      fetchTaskActivityLogs(selectedTask.id).then(setTaskActivityLogs);
-    }
-  }, [ui.activeTab, selectedTask?.id]);
 
   // ─────────────────────────────────────────────────────────────────────────
   // Return
@@ -310,7 +320,9 @@ export const useTaskDetail = () => {
     ...todos,
 
     // Activity
-    taskActivityLogs: ui.taskActivityLogs,
+    taskActivityLogs: activityRead?.taskId === selectedTask?.id && activityRead?.status === 'ready' ? ui.taskActivityLogs : [],
+    activityStatus: activityRead && activityRead.taskId === selectedTask?.id ? activityRead.status : 'loading',
+    retryActivity: () => setActivityRetry(n => n + 1),
 
     // Task actions
     updateTask: actions.updateTask,

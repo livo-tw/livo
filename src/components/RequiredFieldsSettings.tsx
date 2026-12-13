@@ -1,111 +1,121 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIContext, type RequiredFieldsConfig } from '@/context/UIContext';
 import { useAuthContext } from '@/context/AuthContext';
 import { useTaskContext } from '@/context/TaskContext';
 import { REQUIRED_FIELD_DEFS } from '@/lib/fieldRegistry';
 import { toast } from 'sonner';
-import { supabase } from '@/integrations/supabase/client';
+import { changedRequiredKeys, loadRequiredSettings, removeMigratedRequirements } from '@/lib/requiredFieldSettings';
 
 interface RequiredFieldsSettingsProps {
   projectId?: string; // if provided, only show custom fields for this project
 }
 
 const RequiredFieldsSettings = ({ projectId }: RequiredFieldsSettingsProps = {}) => {
+  const { currentMemberId, realMemberId, permissions } = useAuthContext();
+  const canEdit = permissions.canManageStatuses;
+  // Discard the old editor and invalidate pending network completions when
+  // identity, visibility or edit authority changes.
+  return <Editor key={JSON.stringify([realMemberId, currentMemberId, projectId, canEdit])}
+    projectId={projectId} canEdit={canEdit} />;
+};
+
+function Editor({ projectId, canEdit }: RequiredFieldsSettingsProps & { canEdit: boolean }) {
   const { t } = useTranslation();
-  const { requiredFields, saveRequiredFields } = useUIContext();
-  const { permissions } = useAuthContext();
+  const { requiredFields, saveRequiredFields, setRequiredFields } = useUIContext();
   const { customFields, updateCustomField } = useTaskContext();
-  const [localBuiltin, setLocalBuiltin] = useState<RequiredFieldsConfig>(requiredFields);
-  // A custom field is required when the field itself says so (custom_fields.is_required, which the
-  // create form checks). The older required_custom_fields setting was never read; its choices are
-  // shown here so that saving moves them onto the fields.
-  const [legacyCustom, setLegacyCustom] = useState<Set<string>>(new Set());
-  const [localCustom, setLocalCustom] = useState<Set<string>>(new Set());
+  const [baseline, setBaseline] = useState(requiredFields);
+  const [localBuiltin, setLocalBuiltin] = useState(requiredFields);
+  const [legacy, setLegacy] = useState(new Set<string>());
+  const [edits, setEdits] = useState(new Map<string, boolean>());
+  const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading');
+  const [retry, setRetry] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<string[]>([]);
+  const generation = useRef(0);
+  const busy = useRef(false);
 
   useEffect(() => {
-    setLocalBuiltin(requiredFields);
-    loadCustomRequiredFields();
-  }, [requiredFields]);
+    const ticket = ++generation.current;
+    setStatus('loading');
+    loadRequiredSettings().then(({ builtin, legacy }) => {
+      if (ticket !== generation.current) return;
+      setBaseline(builtin);
+      setLocalBuiltin(builtin);
+      setRequiredFields(builtin);
+      setLegacy(legacy);
+      setStatus('ready');
+    }).catch(() => {
+      if (ticket === generation.current) setStatus('error');
+    });
+    return () => { ++generation.current; };
+  }, [retry, setRequiredFields]);
 
-  const loadCustomRequiredFields = useCallback(async () => {
-    try {
-      const { data } = await supabase
-        .from('system_settings')
-        .select('value')
-        .eq('key', 'required_custom_fields')
-        .maybeSingle();
-      setLegacyCustom(new Set(Array.isArray(data?.value) ? (data.value as unknown[]).filter((id): id is string => typeof id === 'string') : []));
-    } catch {
-      // If the setting doesn't exist, that's fine
-      setLegacyCustom(new Set());
-    }
-  }, []);
-
-  const canEdit = permissions.canManageStatuses; // admin or super_admin
-
-  // Filter custom fields based on projectId if provided
-  const relevantCustomFields = useMemo(() => {
-    if (projectId) {
-      return customFields.filter(f => f.projectId === projectId);
-    }
-    return customFields;
-  }, [customFields, projectId]);
-
-  // Follows what the fields say (not the array instance, which a refresh replaces).
-  const requiredKey = customFields.map(field => `${field.id}:${field.isRequired ? 1 : 0}`).join(',');
-  useEffect(() => {
-    setLocalCustom(new Set(customFields.filter(field => field.isRequired || legacyCustom.has(field.id)).map(field => field.id)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requiredKey, legacyCustom]);
+  const disabled = !canEdit || status !== 'ready' || saving;
+  const relevantCustomFields = projectId ? customFields.filter(f => f.projectId === projectId) : customFields;
+  const changedKeys = changedRequiredKeys(baseline, localBuiltin);
+  const selected = (field: typeof customFields[number]) =>
+    edits.get(field.id) ?? (field.isRequired || legacy.has(field.id));
+  const migrating = new Set(relevantCustomFields.filter(f => legacy.has(f.id)).map(f => f.id));
+  const changedCustomFields = relevantCustomFields.filter(f => f.isRequired !== selected(f) || migrating.has(f.id));
+  const hasChanges = changedKeys.length > 0 || changedCustomFields.length > 0;
 
   const handleToggleBuiltin = (key: keyof RequiredFieldsConfig) => {
-    // title and project are always required, can't be toggled off
-    if (key === 'title' || key === 'project') return;
+    if (disabled || key === 'title' || key === 'project') return;
     setLocalBuiltin(prev => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const handleToggleCustom = (fieldId: string) => {
-    setLocalCustom(prev => {
-      const next = new Set(prev);
-      if (next.has(fieldId)) {
-        next.delete(fieldId);
-      } else {
-        next.add(fieldId);
-      }
-      return next;
-    });
-  };
-
   const handleSave = async () => {
+    if (disabled || !hasChanges || busy.current) return;
+    const ticket = generation.current;
+    const active = () => generation.current === ticket;
+    const builtinNames = REQUIRED_FIELD_DEFS.filter(f => changedKeys.some(k => k === f.key)).map(f => f.label);
+    const remaining = [...builtinNames, ...changedCustomFields.map(f => f.fieldName)];
+    if (migrating.size) remaining.push(t('requiredFields.legacy'));
+    busy.current = true;
     setSaving(true);
+    setPending([]);
     try {
-      if (builtinHasChanges) await saveRequiredFields(localBuiltin);
-      for (const field of changedCustomFields) await updateCustomField(field.id, { isRequired: localCustom.has(field.id) });
-      // The old list is now on the fields themselves.
-      if (legacyCustom.size) {
-        await supabase.from('system_settings').upsert({ key: 'required_custom_fields', value: [], updated_at: new Date().toISOString() } as Parameters<typeof supabase.from<'system_settings'>>[0] extends string ? never : Record<string, unknown>);
-        setLegacyCustom(new Set());
+      if (changedKeys.length) {
+        const confirmed = await saveRequiredFields(localBuiltin, baseline, active);
+        if (!active()) return;
+        setBaseline(confirmed);
+        setLocalBuiltin(confirmed);
+        remaining.splice(0, builtinNames.length);
       }
-
+      for (const field of changedCustomFields) {
+        if (!active()) return;
+        await updateCustomField(field.id, { isRequired: selected(field) }, { projectId: field.projectId, active });
+        remaining.shift();
+      }
+      if (migrating.size) {
+        if (!active()) return;
+        const retained = await removeMigratedRequirements(migrating, active);
+        if (!active()) return;
+        setLegacy(retained);
+      }
+      if (!active()) return;
+      setEdits(new Map());
       toast.success(t('requiredFields.saveSuccess'));
-    } catch (error) {
-      console.error('Error saving required fields:', error);
+    } catch {
+      if (!active()) return;
+      setPending(remaining);
       toast.error(t('requiredFields.saveError'));
     } finally {
-      setSaving(false);
+      if (active()) {
+        busy.current = false;
+        setSaving(false);
+      }
     }
   };
 
-  const builtinHasChanges = JSON.stringify(localBuiltin) !== JSON.stringify(requiredFields);
-  const changedCustomFields = customFields.filter(field => field.isRequired !== localCustom.has(field.id));
-  const hasChanges = builtinHasChanges || changedCustomFields.length > 0;
-
   const groups = [...new Set(REQUIRED_FIELD_DEFS.map(f => f.group))];
-
   return (
     <div className="space-y-4">
+      {status === 'loading' && <p role="status">{t('common.loading')}</p>}
+      {status === 'error' && <div role="alert" className="text-sm text-destructive">
+        {t('requiredFields.loadError')} <button type="button" className="underline" onClick={() => setRetry(n => n + 1)}>{t('common.retry')}</button>
+      </div>}
       {groups.map(group => (
         <div key={group}>
           <h4 className="text-sm font-semibold text-muted-foreground mb-2">{group}</h4>
@@ -125,7 +135,7 @@ const RequiredFieldsSettings = ({ projectId }: RequiredFieldsSettingsProps = {})
                     type="checkbox"
                     checked={checked}
                     onChange={() => handleToggleBuiltin(fieldKey)}
-                    disabled={!canEdit || isLocked}
+                    disabled={disabled || isLocked}
                     className="rounded border-border text-primary focus:ring-primary"
                   />
                   <span className="min-w-0 text-sm text-foreground">{field.label}</span>
@@ -142,7 +152,7 @@ const RequiredFieldsSettings = ({ projectId }: RequiredFieldsSettingsProps = {})
           <h4 className="text-sm font-semibold text-muted-foreground mb-2">{t('requiredFields.customFieldsLabel')}</h4>
           <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
             {relevantCustomFields.map(field => {
-              const checked = localCustom.has(field.id);
+              const checked = selected(field);
               return (
                 <label
                   key={field.id}
@@ -153,8 +163,8 @@ const RequiredFieldsSettings = ({ projectId }: RequiredFieldsSettingsProps = {})
                   <input
                     type="checkbox"
                     checked={checked}
-                    onChange={() => handleToggleCustom(field.id)}
-                    disabled={!canEdit}
+                    onChange={() => setEdits(prev => new Map(prev).set(field.id, !checked))}
+                    disabled={disabled}
                     className="rounded border-border text-primary focus:ring-primary"
                   />
                   <span className="text-sm text-foreground">{field.fieldName}</span>
@@ -165,7 +175,10 @@ const RequiredFieldsSettings = ({ projectId }: RequiredFieldsSettingsProps = {})
         </div>
       )}
 
-      {canEdit && hasChanges && (
+      {pending.length > 0 && <p role="alert" className="text-sm text-destructive">
+        {t('requiredFields.pending')} {pending.join(', ')}
+      </p>}
+      {canEdit && status === 'ready' && hasChanges && (
         <div className="flex justify-end pt-2">
           <button
             onClick={handleSave}

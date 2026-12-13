@@ -60,11 +60,11 @@ describe('ordinary team JSON backup remains available',()=>{
         .run('staged-only','synthetic-workspace','actor',1,JSON.stringify({body:'PRIVATE STAGED CONTENT'}),'2099-01-01','2026-10-03');
       expect(db.prepare('SELECT count(*) n FROM kb_pages').get().n).toBe(0);
       const saved=[];const queried=[];
-      const env={DB:{prepare(sql){queried.push(sql);return {bind(...args){return {
-        all:async()=>({results:db.prepare(sql).all(...args)}),
+      const env={DB:{batch:async queries=>Promise.all(queries.map(query=>query.all())),prepare(sql){queried.push(sql);return {bind(...args){return {
+        all:async()=>({success:true,results:db.prepare(sql).all(...args)}),
         first:async()=>db.prepare(sql).get(...args)??null,
-        run:async()=>db.prepare(sql).run(...args),
-      };}};}},ATTACHMENTS:{put:vi.fn(async(key,bytes)=>{saved.push({key,body:JSON.parse(new TextDecoder().decode(bytes))});})}};
+        run:async()=>({success:true,meta:db.prepare(sql).run(...args)}),
+      };}};}},ATTACHMENTS:{put:vi.fn(async(key,bytes)=>{saved.push({key,body:JSON.parse(new TextDecoder().decode(bytes))});return {size:bytes.byteLength};})}};
       const fetcher=vi.fn(()=>{throw Error('No network permitted');});vi.stubGlobal('fetch',fetcher);
       const c={env,req:{json:async()=>({manual:true})},get:()=>({member:{workspaceId:'synthetic-workspace'}}),
         json:(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}})};

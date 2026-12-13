@@ -1,3 +1,5 @@
+import { fetchComments, type CommentIndex } from '@/lib/commentQueries';
+import { mapComment } from '@/context/mappers';
 import { useState, useRef, useEffect, useMemo, type Dispatch, type SetStateAction } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { generateId } from '@/lib/generateId';
@@ -19,7 +21,7 @@ type Deps = {
   users: User[];
   allTasks: Task[];
   setAllTasks: Dispatch<SetStateAction<Task[]>>;
-  globalComments: Comment[];
+  globalComments: CommentIndex[];
   project: Project | null;
   status: Status | null;
   assignee: User | null;
@@ -33,7 +35,9 @@ export const useTaskComments = ({
   task, showCommentAttachments = true, currentMemberId, currentMember, users, allTasks, setAllTasks,
   globalComments, project, status, assignee, MAX_FILE_SIZE, loadStorageUsage, confirm,
 }: Deps) => {
-  const [taskComments, setTaskComments] = useState<Comment[]>([]);
+  const [loadedComments, setTaskComments] = useState<Comment[]>([]);
+  const [read, setRead] = useState<{ scope: string; status: 'loading' | 'error' | 'ready' }>();
+  const [retry, setRetry] = useState(0);
   const [newComment, setNewComment] = useState('');
   const [commentFile, setCommentFile] = useState<File | null>(null);
   const [commentFileUploading, setCommentFileUploading] = useState(false);
@@ -74,10 +78,34 @@ export const useTaskComments = ({
     setEditingOriginalBody('');
   }, [taskId, currentMemberId]);
 
-  // Sync comments from global realtime
+  const scopeKey = JSON.stringify([currentMemberId, taskId]);
+  const commentsStatus = read?.scope === scopeKey ? read.status : 'loading';
+  const taskComments = commentsStatus === 'ready' ? loadedComments : [];
+  const revision = attachmentRevision.current;
+
+  // Opening the tab or changing this task's comment index invalidates the read.
+  // The composer and edit draft are independent of delivery of a new snapshot.
   useEffect(() => {
-    setTaskComments(savedComments);
-  }, [savedComments]);
+    if (!taskId || !showCommentAttachments) {
+      setRead(undefined);
+      setTaskComments([]);
+      return;
+    }
+    let active = true;
+    setRead(previous => previous?.scope === scopeKey && previous.status === 'ready'
+      ? previous : { scope: scopeKey, status: 'loading' });
+    void fetchComments(supabase, taskId).then(({ data, error }) => {
+      if (!active) return;
+      if (error || !data) {
+        setRead({ scope: scopeKey, status: 'error' });
+        setTaskComments([]);
+        return;
+      }
+      setTaskComments(data.map(mapComment));
+      setRead({ scope: scopeKey, status: 'ready' });
+    });
+    return () => { active = false; };
+  }, [taskId, scopeKey, showCommentAttachments, revision, retry]);
 
   const addComment = async () => {
     if (!task) return;
@@ -260,7 +288,7 @@ export const useTaskComments = ({
   };
 
   return {
-    taskComments,
+    taskComments, commentsStatus, retryComments: () => setRetry(value => value + 1),
     newComment, setNewComment,
     commentFile, setCommentFile,
     commentFileUploading,

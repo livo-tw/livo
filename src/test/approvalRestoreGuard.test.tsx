@@ -75,8 +75,21 @@ describe('approval backup restore boundary', () => {
     expect(mocks.mutation).not.toHaveBeenCalled();
     expect(mocks.from.mock.calls.map(args=>args[0])).not.toContain('comments');
   });
+  it('does not delete child sections omitted by a legacy export', async () => {
+    const backup = { tasks: [] as unknown[], members: [] as unknown[], projects: [] as unknown[],
+      statuses: [] as unknown[], sprints: [] as unknown[], product_lines: [] as unknown[] };
+    const { container } = render(<AdminBackupSection currentMemberId="admin-1" hasFeature={() => true}
+      backupSettings={null} setBackupSettings={vi.fn()} saveBackupSettings={vi.fn()} />);
+    fireEvent.change(container.querySelector('input[type="file"]')!, {
+      target: { files: [{ text: async () => JSON.stringify(backup) }] },
+    });
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining('approvalCommand.serverRestore')));
+    expect(mocks.mutation).toHaveBeenCalledExactlyOnceWith('tasks');
+    expect(mocks.mutation).not.toHaveBeenCalledWith('comments');
+  });
+
   it('stops immediately on the first deletion failure instead of continuing restore writes',async()=>{
-    const backup:Record<string,unknown[]>={tasks:[],members:[],projects:[],statuses:[],sprints:[],product_lines:[]};
+    const backup:Record<string,unknown[]>={comments:[],tasks:[],members:[],projects:[],statuses:[],sprints:[],product_lines:[]};
     const {container}=render(<AdminBackupSection currentMemberId="admin-1" hasFeature={()=>true} backupSettings={null} setBackupSettings={vi.fn()} saveBackupSettings={vi.fn()} />);
     fireEvent.change(container.querySelector('input[type="file"]')!,{target:{files:[{text:async()=>JSON.stringify(backup)}]}});
     await waitFor(()=>expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining('approvalCommand.serverRestore')));

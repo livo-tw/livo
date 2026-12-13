@@ -63,7 +63,15 @@ export default function KnowledgeBaseView() {
   const [permissionTarget, setPermissionTarget] = useState<'page' | 'new' | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [draft, setDraft] = useState<KnowledgePage | null>(null);
-  const bodyEditor = useRef<RichTextDraft>(null);
+  // Keep unsaved text in memory across a failed directory recheck, but
+  // never render it until the same reader has edit access again.
+  const bodyEditor = useRef<RichTextDraft | null>(null);
+  const pendingBody = useRef<string | null>(null);
+  const draftOwner = useRef<string | null>(null);
+  const trackEditor = useCallback((instance: RichTextDraft | null) => {
+    if (!instance && bodyEditor.current && draftOwner.current) pendingBody.current = bodyEditor.current.getHTML();
+    bodyEditor.current = instance;
+  }, []);
   // Leaving the knowledge base with a page open for editing asks first, like switching pages here does.
   useUnsavedDraft('view', !!draft, t('kb.discard'));
   const [busy, setBusy] = useState(false);
@@ -169,10 +177,10 @@ export default function KnowledgeBaseView() {
     if (selectedId && ready && hasActor && !page) {
       setSelectedId(null); setPreview(null); setShowHistory(false); setPermissionTarget(null);
       void stopEditing();
-    } else if (draft && !hasEditAccess) {
+    } else if (draft && (draftOwner.current !== currentMemberId || (ready && !hasEditAccess))) {
       void stopEditing();
     }
-  }, [selectedId, page, ready, hasActor, hasEditAccess, draft]);
+  }, [selectedId, page, ready, hasActor, hasEditAccess, draft, currentMemberId]);
 
   useEffect(() => { if (!admin) setPermissionTarget(null); }, [admin]);
 
@@ -195,6 +203,8 @@ export default function KnowledgeBaseView() {
   async function stopEditing() {
     const key = activeLock.current;
     activeLock.current = null;
+    draftOwner.current = null;
+    pendingBody.current = null;
     setDraft(null);
     if (key) await locks.releaseLock(key);
   }
@@ -218,6 +228,9 @@ export default function KnowledgeBaseView() {
       // Refresh after acquiring; don't start an editor from a stale subscription.
       const result = await supabase.from('kb_pages').select('*').eq('id', page.id).single();
       if (result.error || !result.data) { await stopEditing(); throw result.error || new Error('kb_conflict'); }
+      if (activeLock.current !== 'kb:' + page.id) return;
+      draftOwner.current = currentMemberId;
+      pendingBody.current = null;
       setDraft(result.data);
     });
   }
@@ -230,7 +243,7 @@ export default function KnowledgeBaseView() {
   }
   async function save() {
     if (!draft || !hasEditAccess) return;
-    const body = bodyEditor.current?.getHTML() ?? draft.body;
+    const body = bodyEditor.current?.getHTML() ?? pendingBody.current ?? draft.body;
     await run(async () => {
       validateKnowledgeTree(pages.map(p => p.id === draft.id ? draft : p));
       // Send placement fields only when they changed; moving a page is a separate right.
@@ -428,7 +441,7 @@ export default function KnowledgeBaseView() {
               </div>
             </details>
             <p className="text-xs text-muted-foreground">{t('kb.privateFilesHint')}</p>
-            <RichTextEditor key={draft.id} content={draft.body} draftRef={bodyEditor} editable={!busy && !lockedBy && hasEditAccess} allowImageUpload={false} members={users} />
+            <RichTextEditor key={draft.id} content={pendingBody.current ?? draft.body} draftRef={trackEditor} editable={!busy && !lockedBy && hasEditAccess} allowImageUpload={false} members={users} />
           </div> : <KnowledgeReadingBody body={page.body || `<p>${t('kb.emptyBody')}</p>`} meeting={page.category === 'meeting'} />}
           {!draft && <KnowledgeWorkflowPanel key={`${page.id}:workflow`} pageId={page.id} canEdit={canEdit} category={page.category} pageProjectId={page.project_id} />}
           {/* Shown while editing too: the source versions are what an edit is checked against. */}

@@ -1,3 +1,5 @@
+import { isTaskOverdue, overdueDays } from '@/lib/taskDueDate';
+import { useLocalDay } from '@/hooks/useLocalDay';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useTaskContext } from '@/context/TaskContext';
 import { useAuthContext } from '@/context/AuthContext';
@@ -22,7 +24,6 @@ export function useWorkReport() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const [history, setHistory] = useState<WorkReport[]>([]);
   const [showHistory, setShowHistory] = useState(false);
 
   const savedReportRef = useRef<WorkReport | null>(null);
@@ -53,13 +54,13 @@ export function useWorkReport() {
     const inProgress = myTasks.filter(t => !terminal.includes(t.statusId));
     const overdue = inProgress.filter(t => {
       if (!t.dueDate) return false;
-      try { return parseISO(t.dueDate) < today; } catch { return false; }
+      return !t.completedAt && isTaskOverdue(t.dueDate, today);
     });
     const upcoming = inProgress.filter(t => {
       if (!t.dueDate) return false;
       try {
         const due = parseISO(t.dueDate);
-        return due >= today && due <= addDays(today, 3);
+        return !t.completedAt && !isTaskOverdue(t.dueDate, today) && due <= addDays(today, 3);
       } catch { return false; }
     });
     const ongoing = inProgress.filter(t => !overdue.includes(t));
@@ -106,7 +107,7 @@ export function useWorkReport() {
     if (overdue.length > 0) {
       lines.push(`${i18n.t('workReport.generator.overdue')}（${overdue.length}）`);
       overdue.forEach(t => {
-        const daysLate = Math.floor((today.getTime() - parseISO(t.dueDate!).getTime()) / 86400000);
+        const daysLate = overdueDays(t.dueDate!, today);
         lines.push(`• [${t.taskKey}] ${t.title}（${i18n.t('workReport.generator.overdueDays', { count: daysLate })}）`);
       });
       lines.push('');
@@ -184,10 +185,12 @@ export function useWorkReport() {
     }
   }, [currentMemberId, reportType, start]);
 
+  const reportRead = useRef(0);
   const loadReport = useCallback(async () => {
+    const ticket = ++reportRead.current;
     if (!currentMemberId) return;
     setLoading(true);
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('work_reports')
       .select('*')
       .eq('user_id', currentMemberId)
@@ -195,6 +198,12 @@ export function useWorkReport() {
       .eq('period_start', format(start, 'yyyy-MM-dd'))
       .maybeSingle();
 
+    if (ticket !== reportRead.current) return;
+    if (error) {
+      toast.error(i18n.t('common.loadFailed'));
+      setLoading(false);
+      return;
+    }
     if (data) {
       const r: WorkReport = {
         id: data.id, userId: data.user_id, reportType: data.report_type as ReportType,
@@ -213,38 +222,26 @@ export function useWorkReport() {
     setLoading(false);
   }, [currentMemberId, reportType, start]);
 
-  useEffect(() => { loadReport(); }, [loadReport]);
+  useEffect(() => {
+    lastLoadedContentRef.current = '';
+    setSavedReport(null);
+    setContent('');
+    void loadReport();
+    return () => {
+      reportRead.current++;
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [loadReport]);
 
   useEffect(() => {
-    if (content === lastLoadedContentRef.current) return;
+    if (loading || content === lastLoadedContentRef.current) return;
     if (!content.trim() || !currentMemberId) return;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(() => {
       saveContent(content, { silent: true, isEdited: true });
     }, 2000);
     return () => { if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current); };
-  }, [content, currentMemberId, saveContent]);
-
-  const loadHistory = useCallback(async () => {
-    if (!currentMemberId) return;
-    const { data } = await supabase
-      .from('work_reports')
-      .select('*')
-      .eq('user_id', currentMemberId)
-      .eq('report_type', reportType)
-      .order('period_start', { ascending: false })
-      .limit(20);
-    if (data) {
-      setHistory(data.map(row => ({
-        id: row.id, userId: row.user_id, reportType: row.report_type as ReportType,
-        periodStart: row.period_start, periodEnd: row.period_end, title: row.title,
-        content: row.content, isEdited: row.is_edited, generatedAt: row.generated_at,
-        updatedAt: row.updated_at,
-      })));
-    }
-  }, [currentMemberId, reportType]);
-
-  useEffect(() => { if (showHistory) loadHistory(); }, [showHistory, loadHistory]);
+  }, [content, currentMemberId, saveContent, loading]);
 
   const handleGenerate = async () => {
     let customTemplate: string | undefined;
@@ -292,6 +289,7 @@ export function useWorkReport() {
     });
   };
 
+  useLocalDay();
   const done = statuses.filter(isCompletedStatus).map(s => s.id);
   const terminal = statuses.filter(isTerminalStatus).map(s => s.id);
   const myTasks = allTasks.filter(t => t.assigneeId === currentMemberId);
@@ -300,7 +298,7 @@ export function useWorkReport() {
   const inProgressCount = myTasks.filter(t => !terminal.includes(t.statusId)).length;
   const overdueCount = myTasks.filter(t => {
     if (terminal.includes(t.statusId) || !t.dueDate) return false;
-    try { return parseISO(t.dueDate) < today; } catch { return false; }
+    return !t.completedAt && isTaskOverdue(t.dueDate, today);
   }).length;
 
   return {
@@ -310,7 +308,6 @@ export function useWorkReport() {
     content, setContent,
     savedReport, setSavedReport,
     loading, saving, saveStatus,
-    history,
     showHistory, setShowHistory,
     lastLoadedContentRef,
     completedCount, inProgressCount, overdueCount,

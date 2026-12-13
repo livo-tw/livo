@@ -92,6 +92,10 @@ const SHARED = [
   { source: 'src/lib/slackNotifyCore.ts', copies: ['worker/src/slackNotifyCore.ts', 'docker/volumes/functions/slack-notify/core.ts', 'supabase/functions/slack-notify/core.ts'] },
   { source: 'src/lib/mentionMatching.ts', copies: ['worker/src/mentionMatching.ts', 'docker/volumes/functions/slack-notify/mentionMatching.ts', 'supabase/functions/slack-notify/mentionMatching.ts'] },
   ...['index.ts', 'service.ts'].map(file => ({ source: `docker/volumes/functions/slack-notify/${file}`, copies: [`supabase/functions/slack-notify/${file}`] })),
+  { source: 'src/lib/backupSnapshot.ts', copies: [
+    'worker/src/backupSnapshot.ts', 'docker/volumes/functions/scheduled-backup/backupSnapshot.ts',
+    'supabase/functions/scheduled-backup/backupSnapshot.ts',
+  ] },
   { source: 'docker/volumes/functions/scheduled-backup/index.ts', copies: ['supabase/functions/scheduled-backup/index.ts'] },
   {
     source: 'worker/src/functions/jiraCsv.ts',

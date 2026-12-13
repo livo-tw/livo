@@ -8,11 +8,10 @@ vi.mock('sonner', () => ({ toast: { error: api.error } }));
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
 vi.mock('@/integrations/supabase/client', () => ({ USING_MOCK_BACKEND: false, supabase: { rpc: api.rpc, auth: { getUser: async (): Promise<{ data: { user: null } }> => ({ data: { user: null } }) }, from: (table: string) => {
   api.from(table);
-  const response = Promise.resolve({ data: table === 'members' ? [{ id: 'member-example', name: 'Example Member', email: 'member@example.com', role: 'member', is_active: true, color: '#667788', avatar: 'E', job_title: 'Engineer', sort_order: 0 }] : [], error: null });
+  const response = Promise.resolve({ count: table === 'members' ? 1 : 0, data: table === 'members' ? [{ id: 'member-example', name: 'Example Member', email: 'member@example.com', role: 'member', is_active: true, color: '#667788', avatar: 'E', job_title: 'Engineer', sort_order: 0 }] : [], error: null });
   const query: Query = { then: (resolve, reject) => response.then(resolve, reject), select: () => query, order: () => query, eq: () => query, limit: () => query, maybeSingle: async () => ({ data: null, error: null }), insert: () => { api.writes.push({ table, operation: 'insert' }); return query; } };
   return query;
 } } }));
-vi.mock('@/lib/commentQueries', () => ({ fetchComments: async (): Promise<{ data: unknown[]; error: null }> => ({ data: [], error: null }) }));
 vi.mock('@/lib/themes', () => ({ applyTheme: vi.fn() }));
 vi.mock('@/context/UIContext', () => ({ DEFAULT_REQUIRED_FIELDS: { title: true, project: true } }));
 const dependencies = (): Parameters<typeof useInitialLoad>[0] => ({

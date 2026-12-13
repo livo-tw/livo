@@ -1,3 +1,6 @@
+import { isTaskOverdue, localTaskDate } from '@/lib/taskDueDate';
+import { useLocalDay } from '@/hooks/useLocalDay';
+import { isTerminalStatus } from '@/lib/taskCompletion';
 import { useProjectColor } from '@/hooks/useProjectColor';
 import { useMemo, useRef, useState, useEffect, useCallback } from 'react';
 import { useAuthContext } from '@/context/AuthContext';
@@ -38,6 +41,7 @@ const GanttView = () => {
   const { users } = useMemberContext();
   const { setSelectedTask } = useUIContext();
   const { selectedProjectId, selectedLineId, allProjects, productLines } = useProjectContext();
+  const day = useLocalDay();
   const { allTasks, statuses, setAllTasks, taskDependencies } = useTaskContext();
   const { sprints, currentSprint } = useSprintContext();
   const { hasFeature } = useLicense();
@@ -73,22 +77,22 @@ const GanttView = () => {
     const project = allProjects.find(p => p.id === task.projectId);
     const start = new Date(task.startedAt || task.createdAt || Date.now());
     start.setHours(0, 0, 0, 0);
-    const end = task.dueDate ? new Date(task.dueDate) : today;
+    const end = task.dueDate ? localTaskDate(task.dueDate) : today;
     end.setHours(0, 0, 0, 0);
     const startPx = dateToPx(start);
     const endPx = dateToPx(end);
     const barWidth = Math.max(cellW, endPx - startPx + cellW);
-    const isOverdue = task.dueDate && new Date(task.dueDate) < today && !task.completedAt;
+    const isOverdue = !task.completedAt && isTaskOverdue(task.dueDate) && !isTerminalStatus(statuses.find(s => s.id === task.statusId));
     return { ...task, project, startPx, endPx, barWidth, isOverdue };
-  }, [allProjects, dateToPx, today, cellW]);
+  }, [allProjects, dateToPx, today, cellW, statuses, day]);
 
   const sortTasks = useCallback((tasks: typeof allTasks) =>
     tasks.sort((a, b) => {
       const aS = new Date(a.startedAt || a.createdAt).getTime();
       const bS = new Date(b.startedAt || b.createdAt).getTime();
       if (aS !== bS) return aS - bS;
-      const aD = a.dueDate ? new Date(a.dueDate).getTime() : Infinity;
-      const bD = b.dueDate ? new Date(b.dueDate).getTime() : Infinity;
+      const aD = a.dueDate ? localTaskDate(a.dueDate).getTime() : Infinity;
+      const bD = b.dueDate ? localTaskDate(b.dueDate).getTime() : Infinity;
       return aD - bD;
     }), []);
 

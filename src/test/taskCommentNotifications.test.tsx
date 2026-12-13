@@ -14,6 +14,7 @@ vi.mock('@/integrations/supabase/client', () => ({ supabase: {
     update: () => ({ eq: mocks.update }),
   }),
 } }));
+vi.mock('@/lib/commentQueries', () => ({ fetchComments: async () => ({ data: [] as never[], error: null as null }) }));
 vi.mock('@/lib/generateId', () => ({ generateId: () => 'example-comment' }));
 vi.mock('@/lib/activityLog', () => ({ logActivity: vi.fn() }));
 vi.mock('@/lib/slackNotify', () => ({ sendSlackNotify: mocks.slackNotify }));

@@ -76,7 +76,7 @@ const CustomFieldManager = ({ projectId, onClose }: Props) => {
     try {
       if (creating) {
         const maxOrder = projectFields.length > 0 ? Math.max(...projectFields.map(f => f.sortOrder)) : -1;
-        await createCustomField({
+        const created = await createCustomField({
           projectId,
           fieldName: formName.trim(),
           fieldType: formType,
@@ -85,6 +85,7 @@ const CustomFieldManager = ({ projectId, onClose }: Props) => {
           defaultValue: formDefault.trim() || undefined,
           sortOrder: maxOrder + 1,
         });
+        if (!created) return;
         toast.success(t('customField.manager.created', { name: formName.trim() }));
       } else if (editingId) {
         await updateCustomField(editingId, {

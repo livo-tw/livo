@@ -85,6 +85,7 @@ export function getStoredSession(): AuthSession | null {
 }
 
 function saveSession(session: AuthSession): void {
+  if (memSession && memSession.user.id !== session.user.id) realtime.shutdown();
   memSession = session;
   sessionLoaded = true;
   try {
@@ -96,6 +97,7 @@ function saveSession(session: AuthSession): void {
 
 function clearSession(): void {
   memSession = null;
+  refreshInFlight = null;
   sessionLoaded = true;
   try {
     localStorage.removeItem(AUTH_STORAGE_KEY);
@@ -141,7 +143,7 @@ function scheduleAutoRefresh(session: AuthSession): void {
  */
 function refreshSession(): Promise<AuthSession | null> {
   if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = (async (): Promise<AuthSession | null> => {
+  const pending = (async (): Promise<AuthSession | null> => {
     const current = getStoredSession();
     if (!current || !current.refresh_token) return null;
     let res: Response;
@@ -152,6 +154,7 @@ function refreshSession(): Promise<AuthSession | null> {
         body: JSON.stringify({ refresh_token: current.refresh_token }),
       });
     } catch {
+      if (getStoredSession() !== current) return null;
       // Network hiccup — keep the session, retry shortly.
       if (refreshTimer !== null) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
@@ -166,6 +169,8 @@ function refreshSession(): Promise<AuthSession | null> {
     } catch {
       body = null;
     }
+    // An older request must never restore or invalidate a newer login.
+    if (getStoredSession() !== current) return null;
     if (res.ok && body && body.session) {
       saveSession(body.session);
       scheduleAutoRefresh(body.session);
@@ -178,9 +183,10 @@ function refreshSession(): Promise<AuthSession | null> {
     emitAuth('SIGNED_OUT', null);
     return null;
   })().finally(() => {
-    refreshInFlight = null;
+    if (refreshInFlight === pending) refreshInFlight = null;
   });
-  return refreshInFlight;
+  refreshInFlight = pending;
+  return pending;
 }
 
 /** Session with a still-valid access token (refreshes first when expired). */
@@ -751,7 +757,7 @@ class RealtimeManager {
     try {
       // Always (re)connect with the CURRENT access token.
       const session = await ensureFreshSession();
-      if (this.closedByUser) return;
+      if (this.closedByUser || session !== getStoredSession()) return;
       const token = session ? session.access_token : '';
       const wsBase = API_URL.replace(/^http/, 'ws');
       const ws = new WebSocket(`${wsBase}/api/realtime?token=${encodeURIComponent(token)}`);
@@ -907,6 +913,33 @@ export type RealtimeChannel = CfChannel;
 
 // ─── auth API ─────────────────────────────────────────────────────────────
 
+// Synchronize a rotated session, but never adopt another tab's account
+// in a mounted workspace. In particular do not delete the replacement login.
+function onAuthStorage(event: StorageEvent) {
+  if (event.key !== AUTH_STORAGE_KEY && event.key !== null) return;
+  if (event.storageArea && event.storageArea !== window.localStorage) return;
+  if (!memSession) return;
+  let next: AuthSession | null = null;
+  try {
+    const raw = localStorage.getItem(AUTH_STORAGE_KEY);
+    if (raw) next = JSON.parse(raw);
+  } catch { /* A missing or unreadable login can no longer authorize this tab. */ }
+  if (next?.user?.id && next.user.id === memSession.user.id && next.access_token && Number.isFinite(next.expires_at)) {
+    if (next.access_token === memSession.access_token) return;
+    memSession = next;
+    refreshInFlight = null;
+    scheduleAutoRefresh(next);
+    emitAuth('TOKEN_REFRESHED', next);
+    return;
+  }
+  memSession = null;
+  refreshInFlight = null;
+  if (refreshTimer !== null) clearTimeout(refreshTimer);
+  refreshTimer = null;
+  realtime.shutdown();
+  emitAuth('SIGNED_OUT', null);
+}
+
 const auth = {
   async signInWithPassword(creds: { email: string; password: string }): Promise<{
     data: { user: AuthUser | null; session: AuthSession | null };
@@ -933,7 +966,7 @@ const auth = {
       saveSession(session);
       scheduleAutoRefresh(session);
       // async, like the mock (and supabase-js)
-      setTimeout(() => emitAuth('SIGNED_IN', session), 0);
+      setTimeout(() => { if (getStoredSession() === session) emitAuth('SIGNED_IN', session); }, 0);
       return { data: { user: session.user, session }, error: null };
     } catch (e) {
       return { data: { user: null, session: null }, error: { message: errMsg(e) } };
@@ -979,6 +1012,7 @@ const auth = {
         const code = body && typeof body.error === 'string' ? body.error : undefined;
         return { error: code ? { message, code } : { message } };
       }
+      if (getStoredSession() !== current) return { error: { message: 'Session changed' } };
       // All previous refresh tokens are dead — persist the fresh session.
       saveSession(body.session);
       scheduleAutoRefresh(body.session);
@@ -1036,6 +1070,7 @@ const auth = {
   onAuthStateChange(cb: AuthListener): {
     data: { subscription: { unsubscribe: () => void } };
   } {
+    if (!authListeners.length && typeof window !== 'undefined') window.addEventListener('storage', onAuthStorage);
     authListeners.push(cb);
     return {
       data: {
@@ -1043,6 +1078,7 @@ const auth = {
           unsubscribe() {
             const i = authListeners.indexOf(cb);
             if (i > -1) authListeners.splice(i, 1);
+            if (!authListeners.length && typeof window !== 'undefined') window.removeEventListener('storage', onAuthStorage);
           },
         },
       },
@@ -1119,7 +1155,7 @@ const auth = {
       const session = body.session;
       saveSession(session);
       scheduleAutoRefresh(session);
-      setTimeout(() => emitAuth('SIGNED_IN', session), 0);
+      setTimeout(() => { if (getStoredSession() === session) emitAuth('SIGNED_IN', session); }, 0);
       return { data: { user: session.user, session }, error: null };
     } catch (e) {
       return { data: { user: null, session: null }, error: { message: errMsg(e) } };
@@ -1176,7 +1212,7 @@ const auth = {
       const session = body.session;
       saveSession(session);
       scheduleAutoRefresh(session);
-      setTimeout(() => emitAuth('SIGNED_IN', session), 0);
+      setTimeout(() => { if (getStoredSession() === session) emitAuth('SIGNED_IN', session); }, 0);
       return { data: { user: session.user, session }, error: null };
     } catch (e) {
       return { data: { user: null, session: null }, error: { message: errMsg(e) } };

@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), error: vi.fn(), pub
   holdPage: false, releasePage: undefined as (() => void) | undefined,
   onTaskChange: undefined as ((payload: TaskChange) => void) | undefined,
   onMetadataChange: new Map<string, (payload: TaskChange) => void>(),
+  related: [] as Array<{id: string; task_id: string; sort_order: number}>, failTable: '',
   cappedMetadata: false, failMetadataPage: false,
   rows: Array.from({ length: 1001 }, (_, index) => ({
     id: 'fixture-' + String(index + 1).padStart(4, '0'), task_key: 'EX-' + (index + 1), title: 'Example ' + (index + 1),
@@ -46,6 +47,11 @@ vi.mock('@/integrations/supabase/client', () => ({ USING_MOCK_BACKEND: false, su
   let cursor = '';
   let limit = api.cap;
   const read = (): Reply => {
+    if (['task_specs', 'task_checks', 'task_todos', 'status_logs', 'task_custom_field_values', 'task_dependencies'].includes(table)) {
+      if (cursor && api.failTable === table) return { data: null, error: { message: 'Connection interrupted' } };
+      const visible = api.related.filter(row => row.task_id !== 'restricted');
+      return { data: visible.filter(row => row.id > cursor).slice(0, limit), error: null, ...(count ? { count: visible.length } : {}) };
+    }
     if (table === 'tasks') {
       if (cursor && api.failLaterPage) return { data: null, error: { message: 'page unavailable' } };
       const rows = api.rows.slice(0, api.total);
@@ -84,13 +90,13 @@ vi.mock('@/integrations/supabase/client', () => ({ USING_MOCK_BACKEND: false, su
   };
   return query;
 } } }));
-vi.mock('@/lib/commentQueries', () => ({ fetchComments: async (): Promise<{ data: unknown[]; error: null }> => ({ data: [], error: null }) }));
 vi.mock('@/lib/themes', () => ({ applyTheme: vi.fn() }));
 vi.mock('@/context/UIContext', () => ({ DEFAULT_REQUIRED_FIELDS: { title: true, project: true } }));
 const dependencies = (): Parameters<typeof useInitialLoad>[0] => ({
   setUsers: vi.fn(), setStatuses: vi.fn(), setProductLines: vi.fn(), setAllProjects: vi.fn(), setTags: vi.fn(), setTaskSpecs: vi.fn(), setTaskChecks: vi.fn(), setTaskTodos: vi.fn(), setComments: vi.fn(), setStatusLogs: vi.fn(), beginBoardRead: () => ({ isCurrent: () => true, publish: api.publish, close: vi.fn() }), setCustomFields: vi.fn(), setCustomFieldValues: vi.fn(), setTaskTemplates: vi.fn(), setTaskDependencies: vi.fn(), setUserThemeState: vi.fn(), setRequiredFields: vi.fn(), refreshFeatureToggles: vi.fn(async () => {}), setIsLoading: vi.fn(), setSprintActive: vi.fn(), refreshSprints: vi.fn(async () => {}),
 });
 beforeEach(() => {
+  api.related = []; api.failTable = '';
   api.cap = 250; api.total = 1001; api.includeCount = true; api.failLaterPage = false; api.includeMetadata = false;
   api.holdPage = false; api.releasePage = undefined; api.onTaskChange = undefined;
   api.cappedMetadata = false; api.failMetadataPage = false; api.onMetadataChange.clear();
@@ -109,7 +115,7 @@ describe('board task pagination', () => {
     expect(saved).toHaveLength(1001);
     expect(saved?.at(-1)?.id).toBe('fixture-1001');
     expect(result.current.loadFailed).toBe(false);
-    expect(taskRequests()).toHaveLength(6);
+    expect(taskRequests()).toHaveLength(5); // no extra empty request after an exact count
   });
 
   it('continues through a short page when the API supplies no total count', async () => {
@@ -259,6 +265,14 @@ describe('board task pagination', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('fetches 1,001 tasks in two trips when the gateway allows 1,000 rows', async () => {
+    api.cap = 1000;
+    const { result } = renderHook(() => useTaskQueries());
+    await act(async () => { await result.current.refreshTasks(); });
+    expect(result.current.allTasks).toHaveLength(1001);
+    expect(taskRequests()).toHaveLength(2);
+  });
+
   it('completes a small board in one request when the total is known', async () => {
     api.total = 40;
     const { result } = renderHook(() => useTaskQueries());
@@ -277,4 +291,98 @@ describe('board task pagination', () => {
     expect(result.current.allTasks[0]).toMatchObject({attachmentCount:1,attachmentSummaryKnown:false});
   });
 
+});
+const relatedRows = (total: number) => Array.from({ length: total }, (_, n) => ({
+  id: 'r-' + String(n).padStart(5, '0'), task_id: 'fixture-0001', sort_order: n % 3,
+}));
+
+describe('large workspace relations', () => {
+  it.each([0, 1, 999, 1000, 1001, 2501, 10000])('loads all %i authorized rows on startup with stable sort ties', async total => {
+    api.cap = 1000;
+    const visible = relatedRows(total);
+    api.related = [...visible, { id: 'secret', task_id: 'restricted', sort_order: 0 }];
+    const deps = dependencies();
+    const { result } = renderHook(() => useInitialLoad(deps));
+    await waitFor(() => expect(deps.setIsLoading).toHaveBeenLastCalledWith(false));
+    expect(result.current.loadFailed).toBe(false);
+    const expected = visible.map(row => row.id);
+    const ordered = [...visible].sort((a, b) => a.sort_order - b.sort_order).map(row => row.id);
+    for (const setter of [deps.setTaskSpecs, deps.setTaskChecks, deps.setTaskTodos,
+      deps.setStatusLogs, deps.setCustomFieldValues, deps.setTaskDependencies]) {
+      const ids = (vi.mocked(setter).mock.calls[0][0] as { id: string }[]).map(row => row.id);
+      expect(ids).toEqual(setter === deps.setTaskChecks || setter === deps.setTaskTodos ? ordered : expected);
+    }
+  });
+
+  it('reports interrupted relation pages, allows retry and preserves the last complete refresh', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.related = relatedRows(1001);
+    api.failTable = 'task_dependencies';
+    const deps = dependencies();
+    const initial = renderHook(() => useInitialLoad(deps));
+    await waitFor(() => expect(initial.result.current.loadFailed).toBe(true));
+    expect(deps.setTaskDependencies).not.toHaveBeenCalled();
+    expect(api.publish).not.toHaveBeenCalled();
+    initial.unmount();
+
+    api.failTable = '';
+    const { result } = renderHook(() => useTaskQueries());
+    await act(async () => {
+      await Promise.all([result.current.refreshTaskDependencies(), result.current.refreshTaskChecks(),
+        result.current.refreshTaskTodos(), result.current.refreshStatusLogs(), result.current.refreshCustomFieldValues(),
+        result.current.refreshTaskSpecs()]);
+    });
+    const ids = api.related.map(row => row.id);
+    for (const rows of [result.current.taskDependencies, result.current.taskChecks, result.current.taskTodos,
+      result.current.statusLogs, result.current.customFieldValues, result.current.taskSpecs]) {
+      expect(rows.map(row => row.id).sort()).toEqual(ids);
+    }
+    const prior = result.current.taskDependencies;
+    api.failTable = 'task_dependencies';
+    api.error.mockClear();
+    await act(async () => { await result.current.refreshTaskDependencies(); });
+    expect(result.current.taskDependencies).toBe(prior);
+    expect(api.error).toHaveBeenCalled();
+  });
+
+  it('replays relation edits, deletes and inserts received while startup is paging', async () => {
+    api.related = relatedRows(1001);
+    api.holdPage = true;
+    const deps = dependencies();
+    const { result } = renderHook(() => {
+      const tasks = useTaskQueries();
+      useInitialLoad({ ...deps, beginBoardRead: tasks.beginBoardRead, setTaskChecks: tasks.setTaskChecks });
+      useHighFreqSubs({ ...tasks, setSelectedTask: vi.fn() });
+      return tasks;
+    });
+    await waitFor(() => expect(api.releasePage).toBeTypeOf('function'));
+    const event = api.onMetadataChange.get('task_checks')!;
+    act(() => {
+      event({ eventType: 'UPDATE', new: { ...api.related[0], text: 'latest' } });
+      event({ eventType: 'DELETE', old: api.related[1] });
+      event({ eventType: 'INSERT', new: { ...api.related[3], id: 'later', text: 'created' } });
+    });
+    await act(async () => { api.releasePage?.(); });
+    await waitFor(() => expect(deps.setIsLoading).toHaveBeenLastCalledWith(false));
+    expect(result.current.taskChecks.find(row => row.id === api.related[0].id)?.text).toBe('latest');
+    expect(result.current.taskChecks.some(row => row.id === api.related[1].id)).toBe(false);
+    expect(result.current.taskChecks.filter(row => row.id === 'later')).toHaveLength(1);
+  });
+
+  it('never publishes an old workspace read once the provider has unmounted', async () => {
+    api.holdPage = true;
+    api.related = relatedRows(1001);
+    const old = dependencies();
+    const previous = renderHook(() => useInitialLoad(old));
+    await waitFor(() => expect(api.releasePage).toBeTypeOf('function'));
+    previous.unmount();
+    api.related = [];
+    const current = dependencies();
+    renderHook(() => useInitialLoad(current));
+    await waitFor(() => expect(current.setIsLoading).toHaveBeenLastCalledWith(false));
+    await act(async () => { api.releasePage?.(); });
+    expect(old.setTaskDependencies).not.toHaveBeenCalled();
+    expect(current.setTaskDependencies).toHaveBeenCalledWith([]);
+    expect(api.publish).toHaveBeenCalledTimes(1);
+  });
 });

@@ -67,6 +67,7 @@ beforeEach(() => {
       : internalDirectory);
     if (endpoint === '/rest/v1/projects') return json([{ id: 'project-1' }]);
     if (endpoint === '/rest/v1/qa_commands') return json(receipt ? [receipt] : []);
+    if (endpoint === '/rest/v1/qa_issues' && Number(call.url.searchParams.get('offset')) >= 1) return json([], 200, { 'Content-Range': '*/1' });
     if (endpoint === '/rest/v1/qa_issues') return json(call.url.searchParams.get('select')?.startsWith('workspaceId:')
       ? [{ workspaceId: issue.workspaceId, projectId: issue.projectId, observedVersion: issue.observedVersion, targets: issue.targets, runs: issue.runs }]
       : [{ data: issue }], 200, { 'Content-Range': '0-0/1' });
@@ -78,7 +79,7 @@ beforeEach(() => {
     if (endpoint === '/rest/v1/rpc/livo_qa_save_workflow') return rpcError ? json(rpcError, 403) : json(call.body.p_workflow);
     if (endpoint === '/rest/v1/rpc/livo_qa_save_field_configuration') return rpcError ? json(rpcError, 403) : json(call.body.p_configuration);
     if (endpoint === '/rest/v1/tasks') return json([]);
-    if (endpoint.startsWith('/rest/v1/qa_')) return json([]);
+    if (endpoint.startsWith('/rest/v1/qa_')) return json([], 200, { 'Content-Range': '*/0' });
     throw new Error(`Unexpected fetch: ${endpoint}`);
   }));
 });

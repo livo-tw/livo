@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
-import { supabase } from '@/integrations/supabase/client';
+import { persistRequiredFields } from '@/lib/requiredFieldSettings';
 import type { Task, Project } from '@/types';
 import { DEFAULT_REQUIRED_FIELDS, type RequiredFieldsConfig, type ViewType, type TaskDisplayMode, type CreateTaskSeed } from '../UIContext';
 import { canManageFeatureToggles, resolveFeatureToggles, type FeatureKey, type FeatureToggles } from '@/lib/featureToggles';
@@ -104,10 +104,13 @@ export function useUIState(role?: string) {
   const [requiredFields, setRequiredFields] = useState<RequiredFieldsConfig>(DEFAULT_REQUIRED_FIELDS);
   const [isLoading, setIsLoading] = useState(true);
 
-  const saveRequiredFields = useCallback(async (fields: RequiredFieldsConfig) => {
-    setRequiredFields(fields);
-    await supabase.from('system_settings').upsert({ key: 'required_fields', value: fields as Record<string, boolean>, updated_at: new Date().toISOString() } as Parameters<typeof supabase.from<'system_settings'>>[0] extends string ? never : Record<string, unknown>);
-  }, []);
+  const saveRequiredFields = useCallback(async (fields: RequiredFieldsConfig, before: RequiredFieldsConfig = requiredFields, active: () => boolean = () => true) => {
+    if (role !== 'admin' && role !== 'super_admin') throw new Error('Administrator required');
+    const confirmed = await persistRequiredFields(before, fields, active);
+    if (!active()) throw new Error('Settings session changed');
+    setRequiredFields(confirmed);
+    return confirmed;
+  }, [requiredFields, role]);
 
   return {
     featureToggles, approvalsEnabled: featureToggles.approvals,

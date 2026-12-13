@@ -1,115 +1,112 @@
+import { mapCommentIndex, type CommentIndex } from '@/lib/commentQueries';
 import { taskCommentClient, type TaskAttachmentSummary } from '@/lib/taskCommentClient';
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { supabase, USING_MOCK_BACKEND } from '@/integrations/supabase/client';
-import { fetchComments } from '@/lib/commentQueries';
+import { boardCollections } from '@/lib/boardCollections';
+import { toast } from 'sonner';
+import i18n from '@/i18n';
 import { applyBoardTaskChanges, fetchBoardRows, type BeginBoardRead, type BoardTaskChanges, type BoardTaskEvent } from '@/lib/boardQueries';
 import type {
-  Task, Status, Tag, TaskSpec, TaskCheck, TaskTodo, Comment, StatusLog,
+  Task, Status, Tag, TaskSpec, TaskCheck, TaskTodo, StatusLog,
   CustomField, TaskCustomFieldValue, TaskTemplate, TaskDependency, TaskDeployment,
 } from '@/types';
 import {
   mapTask, mapStatus, mapTag, mapTaskSpec, mapTaskCheck, mapTaskTodo,
-  mapComment, mapStatusLog, mapCustomField, mapCustomFieldValue,
+  mapStatusLog, mapCustomField, mapCustomFieldValue,
   mapTaskTemplate, mapTaskDependency,
   type TaskTagRow,
 } from '../mappers';
+
+// A realtime edit can land after a row was fetched but before the complete
+// collection is published. Replay only functional, idempotent relation edits
+// received during that read. Each provider and each table has its own journal.
+function useLiveRows<T>() {
+  type Edit = (rows: T[]) => T[];
+  const [rows, setRows] = useState<T[]>([]);
+  const journal = useRef<Edit[]>();
+  const begin = useCallback(() => {
+    const events: Edit[] = [];
+    journal.current = events;
+    return () => { if (journal.current === events) journal.current = undefined; };
+  }, []);
+  const apply = useCallback((change: T[] | Edit) => {
+    if (typeof change === 'function') {
+      journal.current?.push(change);
+      setRows(change);
+      return;
+    }
+    setRows(journal.current?.reduce((next, edit) => edit(next), change) ?? change);
+  }, []);
+  return [rows, apply, begin] as const;
+}
+
+// Ignore a superseded refresh and keep the last complete data on failure.
+function useBoardRefresh<Row, Value>(
+  read: () => Promise<{ data: Row[] | null; error: unknown }>,
+  map: (row: Row) => Value,
+  publish: (values: Value[]) => void,
+  begin?: () => () => void,
+) {
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current++; }, []);
+  return useCallback(async () => {
+    const ticket = ++generation.current;
+    const finish = begin?.();
+    try {
+      const result = await read();
+      if (ticket !== generation.current) return;
+      if (result.error || !result.data) {
+        console.error('[LIVO] board refresh failed:', result.error);
+        toast.error(i18n.t('common.loadFailed'));
+        return;
+      }
+      publish(result.data.map(map));
+    } finally {
+      finish?.();
+    }
+  }, [read, map, publish, begin]);
+}
 
 export function useTaskQueries() {
   const [allTasks, setAllTasks] = useState<Task[]>([]);
   const [statuses, setStatuses] = useState<Status[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
-  const [taskSpecs, setTaskSpecs] = useState<TaskSpec[]>([]);
-  const [taskChecks, setTaskChecks] = useState<TaskCheck[]>([]);
-  const [taskTodos, setTaskTodos] = useState<TaskTodo[]>([]);
-  const [comments, setComments] = useState<Comment[]>([]);
-  const [statusLogs, setStatusLogs] = useState<StatusLog[]>([]);
+  const [taskSpecs, setTaskSpecs, beginTaskSpecs] = useLiveRows<TaskSpec>();
+  const [taskChecks, setTaskChecks, beginTaskChecks] = useLiveRows<TaskCheck>();
+  const [taskTodos, setTaskTodos, beginTaskTodos] = useLiveRows<TaskTodo>();
+  const [comments, setComments, beginComments] = useLiveRows<CommentIndex>();
+  const [statusLogs, setStatusLogs, beginStatusLogs] = useLiveRows<StatusLog>();
   const [deployMap, setDeployMap] = useState<Map<string, TaskDeployment[]>>(new Map());
   const [customFields, setCustomFields] = useState<CustomField[]>([]);
-  const [customFieldValues, setCustomFieldValues] = useState<TaskCustomFieldValue[]>([]);
+  const [customFieldValues, setCustomFieldValues, beginCustomFieldValues] = useLiveRows<TaskCustomFieldValue>();
   const [taskTemplates, setTaskTemplates] = useState<TaskTemplate[]>([]);
-  const [taskDependencies, setTaskDependencies] = useState<TaskDependency[]>([]);
+  const [taskDependencies, setTaskDependencies, beginTaskDependencies] = useLiveRows<TaskDependency>();
 
-  const refreshStatuses = useCallback(async () => {
-    const { data, error } = await supabase.from('statuses').select('*').order('sort_order');
-    if (error) { console.error('[LIVO] refreshStatuses failed:', error.message); return; }
-    if (data) setStatuses(data.map(mapStatus));
-  }, []);
+  const refreshStatuses = useBoardRefresh(boardCollections.statuses, mapStatus, setStatuses);
 
-  const refreshTags = useCallback(async () => {
-    const { data, error } = await supabase.from('tags').select('*');
-    if (error) { console.error('[LIVO] refreshTags failed:', error.message); return; }
-    if (data) setTags(data.map(mapTag));
-  }, []);
+  const refreshTags = useBoardRefresh(boardCollections.tags, mapTag, setTags);
 
-  const refreshTaskSpecs = useCallback(async () => {
-    const { data, error } = await supabase.from('task_specs').select('*');
-    if (error) { console.error('[LIVO] refreshTaskSpecs failed:', error.message); return; }
-    if (data) setTaskSpecs(data.map(mapTaskSpec));
-  }, []);
+  const refreshTaskSpecs = useBoardRefresh(boardCollections.task_specs, mapTaskSpec, setTaskSpecs, beginTaskSpecs);
 
-  const refreshTaskChecks = useCallback(async () => {
-    const { data, error } = await supabase.from('task_checks').select('*');
-    if (error) { console.error('[LIVO] refreshTaskChecks failed:', error.message); return; }
-    if (data) setTaskChecks(data.map(mapTaskCheck));
-  }, []);
+  const refreshTaskChecks = useBoardRefresh(boardCollections.task_checks, mapTaskCheck, setTaskChecks, beginTaskChecks);
 
-  const refreshTaskTodos = useCallback(async () => {
-    const { data, error } = await supabase.from('task_todos').select('*').order('sort_order');
-    if (error) { console.error('[LIVO] refreshTaskTodos failed:', error.message); return; }
-    if (data) setTaskTodos(data.map(mapTaskTodo));
-  }, []);
+  const refreshTaskTodos = useBoardRefresh(boardCollections.task_todos, mapTaskTodo, setTaskTodos, beginTaskTodos);
 
-  const refreshComments = useCallback(async () => {
-    const { data, error } = await fetchComments(supabase);
-    if (error) { console.error('[LIVO] refreshComments failed:', error.message); return; }
-    if (data) setComments(data.map(mapComment));
-  }, []);
+  const refreshComments = useBoardRefresh(boardCollections.comments, mapCommentIndex, setComments, beginComments);
 
-  const refreshStatusLogs = useCallback(async () => {
-    const { data, error } = await supabase.from('status_logs').select('*');
-    if (error) { console.error('[LIVO] refreshStatusLogs failed:', error.message); return; }
-    if (data) setStatusLogs(data.map(mapStatusLog));
-  }, []);
+  const refreshStatusLogs = useBoardRefresh(boardCollections.status_logs, mapStatusLog, setStatusLogs, beginStatusLogs);
 
   const appendStatusLog = useCallback((log: StatusLog) => {
     setStatusLogs(prev => prev.some(l => l.id === log.id) ? prev : [...prev, log]);
   }, []);
 
-  const refreshCustomFields = useCallback(async () => {
-    try {
-      const { data } = await supabase.from('custom_fields').select('*').order('sort_order');
-      if (data) setCustomFields(data.map(mapCustomField));
-    } catch (e) {
-      console.error('[LIVO] refreshCustomFields skipped:', e);
-    }
-  }, []);
+  const refreshCustomFields = useBoardRefresh(boardCollections.custom_fields, mapCustomField, setCustomFields);
 
-  const refreshCustomFieldValues = useCallback(async () => {
-    try {
-      const { data } = await supabase.from('task_custom_field_values').select('*');
-      if (data) setCustomFieldValues(data.map(mapCustomFieldValue));
-    } catch (e) {
-      console.error('[LIVO] refreshCustomFieldValues skipped:', e);
-    }
-  }, []);
+  const refreshCustomFieldValues = useBoardRefresh(boardCollections.task_custom_field_values, mapCustomFieldValue, setCustomFieldValues, beginCustomFieldValues);
 
-  const refreshTaskTemplates = useCallback(async () => {
-    try {
-      const { data } = await supabase.from('task_templates').select('*').order('created_at', { ascending: false });
-      if (data) setTaskTemplates(data.map(mapTaskTemplate));
-    } catch (e) {
-      console.error('[LIVO] refreshTaskTemplates skipped:', e);
-    }
-  }, []);
+  const refreshTaskTemplates = useBoardRefresh(boardCollections.task_templates, mapTaskTemplate, setTaskTemplates);
 
-  const refreshTaskDependencies = useCallback(async () => {
-    try {
-      const { data } = await supabase.from('task_dependencies').select('*');
-      if (data) setTaskDependencies(data.map(mapTaskDependency));
-    } catch (e) {
-      console.error('[LIVO] refreshTaskDependencies skipped:', e);
-    }
-  }, []);
+  const refreshTaskDependencies = useBoardRefresh(boardCollections.task_dependencies, mapTaskDependency, setTaskDependencies, beginTaskDependencies);
 
   // Startup and refresh may overlap. Each read keeps its own last task event
   // per ID. An older read cannot replace a newer published snapshot.
@@ -121,7 +118,15 @@ export function useTaskQueries() {
     const sequence = ++boardReadSequence.current;
     boardReads.current[kind] = changes;
     const isCurrent = () => boardReads.current[kind] === changes;
-    const close = () => { if (isCurrent()) delete boardReads.current[kind]; };
+    const finishRelations = kind === 'startup' ? [
+      beginTaskSpecs(), beginTaskChecks(), beginTaskTodos(), beginComments(),
+      beginStatusLogs(), beginCustomFieldValues(), beginTaskDependencies(),
+    ] : [];
+    const close = () => {
+      if (!isCurrent()) return;
+      delete boardReads.current[kind];
+      finishRelations.forEach(finish => finish());
+    };
     return {
       isCurrent,
       close,
@@ -131,10 +136,16 @@ export function useTaskQueries() {
         if (sequence < publishedBoardRead.current) return;
         publishedBoardRead.current = sequence;
         setDeployMap(deployments);
-        setAllTasks(previous=>applyBoardTaskChanges(tasks,changes).map(task=>task.attachmentSummaryKnown===false?{...task,attachmentCount:previous.find(old=>old.id===task.id)?.attachmentCount??task.attachmentCount}:task));
+        setAllTasks(previous => {
+          const next = applyBoardTaskChanges(tasks, changes);
+          if (!next.some(task => task.attachmentSummaryKnown === false)) return next;
+          const counts = new Map(previous.map(task => [task.id, task.attachmentCount]));
+          return next.map(task => task.attachmentSummaryKnown === false
+            ? { ...task, attachmentCount: counts.get(task.id) ?? task.attachmentCount } : task);
+        });
       },
     };
-  }, []);
+  }, [beginTaskSpecs, beginTaskChecks, beginTaskTodos, beginComments, beginStatusLogs, beginCustomFieldValues, beginTaskDependencies]);
 
   const recordBoardTaskEvent = useCallback((event: BoardTaskEvent) => {
     for (const changes of Object.values(boardReads.current)) {
@@ -152,8 +163,8 @@ export function useTaskQueries() {
     const results = await Promise.all([
       fetchBoardRows(options => supabase.from('tasks').select('*', options)),
       fetchBoardRows(options => supabase.from('task_deployments').select('*', options)),
-      fetchBoardRows(options => supabase.from('task_attachments').select('id,task_id', options)),
-      fetchBoardRows(options => supabase.from('comments').select('id,task_id', options).not('attachment_url', 'is', null)),
+      USING_MOCK_BACKEND ? fetchBoardRows(options => supabase.from('task_attachments').select('id,task_id', options)) : Promise.resolve({ data: [], error: null }),
+      USING_MOCK_BACKEND ? fetchBoardRows(options => supabase.from('comments').select('id,task_id', options).not('attachment_url', 'is', null)) : Promise.resolve({ data: [], error: null }),
       fetchBoardRows(options => supabase.from('task_tags').select('*', options)),
     ]);
     if (!boardRead.isCurrent()) return;
@@ -161,11 +172,12 @@ export function useTaskQueries() {
     if (failure) {
       boardRead.close();
       console.error('[LIVO] refreshTasks skipped:', failure.error);
+      toast.error(i18n.t('common.loadFailed'));
       return;
     }
     const [{ data: taskRows }, { data: deployRows }, { data: attRows }, { data: commentAtts }, { data: taskTagRows }] = results;
     let mediaSummary:TaskAttachmentSummary|null=null;
-    if(!USING_MOCK_BACKEND&&taskRows)try{mediaSummary=await taskCommentClient.summary(taskRows.map(row=>row.id));}catch{/* Main task data remains usable; the summary is visibly unknown. */}
+    if(!USING_MOCK_BACKEND&&taskRows?.length)try{mediaSummary=await taskCommentClient.summary(taskRows.map(row=>row.id));}catch{/* Main task data remains usable; the summary is visibly unknown. */}
     if(!boardRead.isCurrent())return;
     if (taskRows) {
       const dm = new Map<string, TaskDeployment[]>();
@@ -192,6 +204,7 @@ export function useTaskQueries() {
         return {
           ...mapped,
           deployments: dm.get(r.id) || [],
+          commentCount: mediaSummary?.commentCounts[r.id] ?? mapped.commentCount,
           attachmentCount: mediaSummary?.counts[r.id] ?? (attCounts.get(r.id) || 0),
           attachmentSummaryKnown: USING_MOCK_BACKEND || Object.prototype.hasOwnProperty.call(mediaSummary?.counts||{},r.id),
           tagIds: tagMap.get(r.id) || mapped.tagIds || undefined,

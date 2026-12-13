@@ -8,23 +8,44 @@ type BoardQuery<Row> = PromiseLike<BoardPage<Row>> & {
   gt(column: 'id', cursor: string): BoardQuery<Row>;
 };
 
-const PAGE_SIZE = 500;
+// Request one standard gateway page. A lower server cap still advances
+// by the last delivered key, never by the requested page length.
+const PAGE_SIZE = 1000;
 const COUNT = { count: 'exact' } as const;
 
 /** Keyset pagination works with PostgREST's configurable cap and the cloud client. */
 export async function fetchBoardRows<Row extends { id: string }>(
   build: (options?: typeof COUNT) => BoardQuery<Row>,
+  compare?: (a: NoInfer<Row>, b: NoInfer<Row>) => number,
+): Promise<BoardPage<Row>> {
+  for (let attempt = 0; ; attempt++) {
+    const result = await readPages(build);
+    if (result.error || !result.data) return result;
+    if (result.count == null || result.count === result.data.length) {
+      if (compare) result.data.sort(compare);
+      return { data: result.data, error: null };
+    }
+    // The visible set shifted between pages. Re-read once from the beginning.
+    // Never return an apparently complete but shorter result on persistent drift.
+    if (attempt) return { data: null, error: { message: 'Board row count changed during pagination' } };
+  }
+}
+
+async function readPages<Row extends { id: string }>(
+  build: (options?: typeof COUNT) => BoardQuery<Row>,
 ): Promise<BoardPage<Row>> {
   const rows: Row[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
+  let expected: number | null | undefined;
   for (;;) {
     try {
       const query = build(cursor === undefined ? COUNT : undefined).order('id').limit(PAGE_SIZE);
       const { data, error, count } = await (cursor === undefined ? query : query.gt('id', cursor));
       if (error) return { data: null, error };
       if (!data) return { data: null, error: { message: 'Board page returned no data' } };
-      if (!data.length) return { data: rows, error: null };
+      if (cursor === undefined) expected = count;
+      if (!data.length) return { data: rows, error: null, count: expected };
 
       for (const row of data) {
         if (!row.id || seen.has(row.id)) {
@@ -33,7 +54,7 @@ export async function fetchBoardRows<Row extends { id: string }>(
         seen.add(row.id);
         rows.push(row);
       }
-      if (cursor === undefined && count === rows.length) return { data: rows, error: null };
+      if (expected === rows.length) return { data: rows, error: null, count: expected };
       cursor = data[data.length - 1].id;
     } catch (error) {
       return { data: null, error: { message: error instanceof Error ? error.message : String(error) } };

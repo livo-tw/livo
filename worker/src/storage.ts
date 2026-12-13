@@ -53,6 +53,9 @@ async function uploadBytes(request:Request):Promise<Uint8Array>{
 }
 
 export async function handleUpload(c: Context<AppContext>, bucket: string, path: string): Promise<Response> {
+  // Like Docker storage RLS, only the server backup writer may create
+  // backup objects. A session must never replace an existing recovery file.
+  if (bucket === 'backups') return c.json({ data: null, error: { message: 'Permission denied' } }, 403);
   if (!VALID_BUCKETS.has(bucket) || !path) {
     return c.json({ data: null, error: { message: 'Invalid bucket or path' } }, 400);
   }

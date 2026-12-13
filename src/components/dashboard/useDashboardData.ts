@@ -1,3 +1,5 @@
+import { isTaskOverdue } from '@/lib/taskDueDate';
+import { useLocalDay } from '@/hooks/useLocalDay';
 import { useMemo } from 'react';
 import { useMemberContext } from '@/context/MemberContext';
 import { useProjectContext } from '@/context/ProjectContext';
@@ -54,6 +56,7 @@ export function useDashboardData() {
   const { sprints, currentSprint, sprintActive } = useSprintContext();
   const isMobile = useIsMobile();
 
+  const day = useLocalDay();
   const now = new Date();
   const nowTs = now.getTime();
   const msPerDay = 1000 * 60 * 60 * 24;
@@ -67,9 +70,9 @@ export function useDashboardData() {
 
   const overdueTasks = useMemo(() =>
     allTasks.filter(t =>
-      t.dueDate && new Date(t.dueDate) < now && !t.completedAt && !terminalStatusIds.includes(t.statusId)
+      isTaskOverdue(t.dueDate, now) && !t.completedAt && !terminalStatusIds.includes(t.statusId)
     ).length,
-  [allTasks, terminalStatusIds]);
+  [allTasks, terminalStatusIds, day]);
 
   const statusData = useMemo(() =>
     statuses.map(s => {
@@ -194,7 +197,7 @@ export function useDashboardData() {
     const result = users.filter(u => u.isActive).map(u => {
       const userTasks = allTasks.filter(t => t.assigneeId === u.id);
       const inProgress = userTasks.filter(t => activeStatusIds.includes(t.statusId)).length;
-      const overdue = userTasks.filter(t => t.dueDate && new Date(t.dueDate) < now && !t.completedAt && !terminalStatusIds.includes(t.statusId)).length;
+      const overdue = userTasks.filter(t => isTaskOverdue(t.dueDate, now) && !t.completedAt && !terminalStatusIds.includes(t.statusId)).length;
       const completed = userTasks.filter(t => completedStatusIds.includes(t.statusId));
       // Only spans that make sense count: an imported task can show a finish before its creation.
       const averageDays = (spans: [string | undefined, string | undefined][]) => {

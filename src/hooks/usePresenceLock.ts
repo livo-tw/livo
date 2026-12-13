@@ -18,6 +18,19 @@ const IS_LOCAL = USING_MOCK_BACKEND;
 const LOCK_TTL = 15;        // seconds — max time a lock survives without heartbeat
 const HEARTBEAT_MS = 6_000;  // 6s — renew held locks (must be < LOCK_TTL)
 
+function releaseOnExit(fieldKey: string, memberId: string) {
+  try {
+    const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '';
+    const token = getAccessTokenSync() || key;
+    void fetch(rpcUrl('release_field_lock'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: key, Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ p_lock_key: fieldKey, p_member_id: memberId }),
+      keepalive: true,
+    }).catch(() => { /* The short server TTL also covers interrupted navigation. */ });
+  } catch { /* The TTL is the final fallback. */ }
+}
+
 /**
  * Hook for edit locking on management views.
  *
@@ -26,7 +39,7 @@ const HEARTBEAT_MS = 6_000;  // 6s — renew held locks (must be < LOCK_TTL)
  *   - "who is editing" driven by Realtime subscription on `field_locks`
  *     (much more reliable than Presence API)
  *   - Presence kept only for "who is viewing this page" avatars
- *   - TTL 30s + heartbeat 12s = stale locks clear fast even if release fails
+ *   - TTL 15s + heartbeat 6s = stale locks clear fast even if release fails
  *
  * Local-mock mode: Presence-only (same as before).
  */
@@ -40,6 +53,8 @@ export function usePresenceLock(channelName: string, disabled = false) {
   const usersRef = useRef(users);
   const editingFieldRef = useRef<string | null>(null);
   const heldLocksRef = useRef<Set<string>>(new Set());
+  const generation = useRef(0);
+  const pending = useRef(new Map<string, symbol>());
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => { usersRef.current = users; }, [users]);
@@ -48,13 +63,14 @@ export function usePresenceLock(channelName: string, disabled = false) {
   useEffect(() => {
     if (IS_LOCAL || !currentMemberId || disabled) return;
 
+    let live = true;
     // Initial load: fetch current locks
     const loadLocks = async () => {
       const { data } = await supabase
         .from('field_locks')
         .select('lock_key, locked_by')
         .gt('expires_at', new Date().toISOString());
-      if (data) {
+      if (live && data) {
         const map = new Map<string, string>();
         data.forEach((row: { lock_key: string; locked_by: string }) => {
           if (row.locked_by !== currentMemberId) {
@@ -79,6 +95,7 @@ export function usePresenceLock(channelName: string, disabled = false) {
     const pollInterval = setInterval(loadLocks, 10_000);
 
     return () => {
+      live = false;
       clearInterval(pollInterval);
       supabase.removeChannel(lockChannel);
     };
@@ -132,12 +149,14 @@ export function usePresenceLock(channelName: string, disabled = false) {
     };
   }, [channelName, currentMemberId, disabled]);
 
-  // ── Heartbeat: renew DB locks every 12s ─────────────────────────
+  // ── Heartbeat: renew DB locks every 6s ─────────────────────────
   useEffect(() => {
     if (IS_LOCAL || !currentMemberId || disabled) return;
 
     heartbeatRef.current = setInterval(async () => {
+      const scope = generation.current;
       for (const lockKey of heldLocksRef.current) {
+        if (scope !== generation.current) break;
         try {
           await supabase.rpc('acquire_field_lock', {
             p_lock_key: lockKey,
@@ -153,49 +172,32 @@ export function usePresenceLock(channelName: string, disabled = false) {
     };
   }, [currentMemberId, disabled]);
 
-  // ── Release all DB locks on unmount / page unload ───────────────
+  // beforeunload is cancellable. Only pagehide confirms a real departure.
+  // The server identifies a lock by key and member, never by browser tab.
   useEffect(() => {
     if (IS_LOCAL || !currentMemberId || disabled) return;
-
-    // Use fetch+keepalive so the request survives page close
-    const releaseAllBeacon = () => {
-      const url = rpcUrl('release_all_locks');
-      const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '';
-      const token = getAccessTokenSync() || key;
-      try {
-        fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'apikey': key,
-            'Authorization': `Bearer ${token}`,
-          },
-          body: JSON.stringify({ p_member_id: currentMemberId }),
-          keepalive: true,
-        }).catch((_err: unknown) => { console.error('[LIVO] beforeunload fetch release failed:', _err); });
-      } catch (_err: unknown) {
-        // Best-effort cleanup on page close
-      }
+    const releaseHeld = (leaving: boolean) => {
+      generation.current++;
+      pending.current.clear();
+      editingFieldRef.current = null;
+      const keys = [...heldLocksRef.current];
       heldLocksRef.current.clear();
-    };
-
-    // Normal async release for React unmount (not page close)
-    const releaseAllAsync = () => {
-      for (const lockKey of heldLocksRef.current) {
-        Promise.resolve(supabase.rpc('release_field_lock', {
-          p_lock_key: lockKey,
-          p_member_id: currentMemberId,
-        })).catch((_err: unknown) => { console.error('[LIVO] unmount lock release failed:', _err); });
+      for (const lockKey of keys) {
+        if (leaving) releaseOnExit(lockKey, currentMemberId);
+        else Promise.resolve(supabase.rpc('release_field_lock', {
+          p_lock_key: lockKey, p_member_id: currentMemberId,
+        })).catch(() => { /* Expiration handles an interrupted release. */ });
       }
-      heldLocksRef.current.clear();
     };
-
-    window.addEventListener('beforeunload', releaseAllBeacon);
+    const onHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) releaseHeld(true);
+    };
+    window.addEventListener('pagehide', onHide);
     return () => {
-      window.removeEventListener('beforeunload', releaseAllBeacon);
-      releaseAllAsync();
+      window.removeEventListener('pagehide', onHide);
+      releaseHeld(false);
     };
-  }, [currentMemberId, disabled]);
+  }, [channelName, currentMemberId, disabled]);
 
   // ── acquireLock ─────────────────────────────────────────────────
   const acquireLock = useCallback(async (fieldKey: string): Promise<{ acquired: boolean; lockerName?: string }> => {
@@ -213,7 +215,12 @@ export function usePresenceLock(channelName: string, disabled = false) {
       return { acquired: true };
     }
 
-    // Production: atomic DB lock
+    // Late replies cannot safely release a lock now held by a newer view.
+    // Leave an abandoned in-flight grant to expire without renewing it.
+    if (!channelRef.current) return { acquired: false };
+    const attempt = Symbol();
+    const scope = generation.current;
+    pending.current.set(fieldKey, attempt);
     try {
       const { data, error } = await supabase.rpc('acquire_field_lock', {
         p_lock_key: fieldKey,
@@ -221,6 +228,7 @@ export function usePresenceLock(channelName: string, disabled = false) {
         p_ttl_seconds: LOCK_TTL,
       });
 
+      if (pending.current.get(fieldKey) !== attempt) return { acquired: false };
       if (error) {
         console.error('[LIVO] acquire_field_lock error:', error);
         return { acquired: false };
@@ -233,6 +241,8 @@ export function usePresenceLock(channelName: string, disabled = false) {
     } catch (err) {
       console.error('[LIVO] acquire_field_lock exception:', err);
       return { acquired: false };
+    } finally {
+      if (pending.current.get(fieldKey) === attempt) pending.current.delete(fieldKey);
     }
 
     // Also update presence for viewing indicator
@@ -242,7 +252,7 @@ export function usePresenceLock(channelName: string, disabled = false) {
       const me = usersRef.current.find(u => u.id === currentMemberId);
       await channel.track({ name: me?.name || '', avatar: me?.avatar || '', color: me?.color || '#6B778C', editingField: fieldKey });
     }
-    return { acquired: true };
+    return { acquired: scope === generation.current && heldLocksRef.current.has(fieldKey) };
   }, [currentMemberId, viewers, disabled]);
 
   // ── releaseLock ─────────────────────────────────────────────────
@@ -250,24 +260,15 @@ export function usePresenceLock(channelName: string, disabled = false) {
     if (!currentMemberId) return;
 
     if (fieldKey && !IS_LOCAL) {
-      heldLocksRef.current.delete(fieldKey);
+      pending.current.delete(fieldKey);
+      if (!heldLocksRef.current.delete(fieldKey)) return;
+      const scope = generation.current;
       Promise.resolve(supabase.rpc('release_field_lock', {
         p_lock_key: fieldKey,
         p_member_id: currentMemberId,
       })).catch(() => {
-        // Fallback: fetch+keepalive
-        try {
-          const url = rpcUrl('release_field_lock');
-          const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '';
-          const token = getAccessTokenSync() || key;
-          fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'apikey': key, 'Authorization': `Bearer ${token}` },
-            body: JSON.stringify({ p_lock_key: fieldKey, p_member_id: currentMemberId }),
-            keepalive: true,
-          }).catch((_err: unknown) => { console.error('[LIVO] fallback fetch release failed:', _err); });
-        } catch (_err: unknown) {
-          // Best-effort release on beforeunload
+        if (scope === generation.current && !heldLocksRef.current.has(fieldKey) && !pending.current.has(fieldKey)) {
+          releaseOnExit(fieldKey, currentMemberId);
         }
       });
     }

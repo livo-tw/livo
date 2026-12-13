@@ -94,29 +94,9 @@ export default defineConfig(({ mode }) => ({
       },
     }),
   ].filter(Boolean),
-  build: {
-    rollupOptions: {
-      output: {
-        // Split heavy, independently-cacheable vendor libs out of the main
-        // app chunk so a code change doesn't bust their cache and the initial
-        // parse is smaller. Each group is only pulled in by the routes/views
-        // that use it.
-        manualChunks: {
-          'supabase': ['@supabase/supabase-js'],
-          'editor': [
-            '@tiptap/react', '@tiptap/starter-kit', '@tiptap/extension-color',
-            '@tiptap/extension-image', '@tiptap/extension-mention',
-            '@tiptap/extension-placeholder', '@tiptap/extension-table',
-            '@tiptap/extension-text-style', '@tiptap/extension-underline',
-            'dompurify',
-          ],
-          'charts': ['recharts'],
-          'dnd': ['@dnd-kit/core', '@dnd-kit/sortable', '@dnd-kit/utilities'],
-          'datefns': ['date-fns'],
-        },
-      },
-    },
-  },
+  // Use Rollup's dynamic import graph. Grouping the editor or charts by
+  // package pulled React and other shared modules into those lazy chunks,
+  // which made both a modulepreload dependency of the sign-in page.
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

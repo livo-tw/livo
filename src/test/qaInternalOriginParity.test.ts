@@ -78,7 +78,9 @@ describe('Internal QA operations are independent of reporter account origin', ()
     vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit = {}) => {
       const url = new URL(input), path = url.pathname;
       calls.push(path);
-      const json = (value: unknown) => Response.json(value);
+      const json = (value: unknown) => Response.json(value, { headers: Array.isArray(value) ? {
+        'Content-Range': value.length ? `0-${value.length - 1}/${value.length}` : '*/0',
+      } : {} });
       if (path === '/auth/v1/user') return json({ id: authId, user_metadata: {}, app_metadata: {} });
       if (path === '/rest/v1/system_settings') return json([{ value: { qa: true } }]);
       if (path === '/rest/v1/members') return json(url.searchParams.has('auth_id')

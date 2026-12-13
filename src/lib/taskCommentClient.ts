@@ -68,15 +68,32 @@ export async function uploadTaskCommentFile(taskId: string, file: File, resume: 
 }
 export const taskCommentClient = {
   async summary(taskIds:string[],signal?:AbortSignal):Promise<TaskAttachmentSummary>{
-    const ids=[...new Set(taskIds)],batches:string[][]=[];let batch:string[]=[];
-    for(const id of ids){const next=[...batch,id];if(batch.length&&(next.length>1000||JSON.stringify(next).length>48000)){batches.push(batch);batch=[];}batch.push(id);}if(batch.length||!ids.length)batches.push(batch);
+    const batches: string[][] = [];
+    let batch: string[] = [];
+    let length = 2; // brackets around the serialized JSON array
+    for (const id of new Set(taskIds)) {
+      const size = JSON.stringify(id).length;
+      if (batch.length && (batch.length >= 1000 || length + 1 + size > 48000)) {
+        batches.push(batch);
+        batch = [];
+        length = 2;
+      }
+      length += size + (batch.length ? 1 : 0);
+      batch.push(id);
+    }
+    if (batch.length || !batches.length) batches.push(batch);
     let result:TaskAttachmentSummary|undefined;
+    const counts = Object.create(null) as Record<string, number>;
+    const commentCounts = Object.create(null) as Record<string, number>;
     for(const taskIds of batches){
       const page=await taskCommentRequest<TaskAttachmentSummary>('summary',{taskIds},signal);
       if(!page||typeof page.workspaceId!=='string'||typeof page.actorId!=='string'||!page.counts||!page.commentCounts||!Number.isSafeInteger(page.storageUsedBytes)||page.storageUsedBytes<0)throw new CommentAttachmentError('summary_unavailable',503);
-      for(const values of [page.counts,page.commentCounts])for(const[id,count]of Object.entries(values))if(!taskIds.includes(id)||!Number.isSafeInteger(count)||count<0)throw new CommentAttachmentError('summary_unavailable',503);
+      const requested = new Set(taskIds);
+      for(const values of [page.counts,page.commentCounts])for(const[id,count]of Object.entries(values))if(!requested.has(id)||!Number.isSafeInteger(count)||count<0)throw new CommentAttachmentError('summary_unavailable',503);
       if(result&&(result.workspaceId!==page.workspaceId||result.actorId!==page.actorId))throw new CommentAttachmentError('summary_scope_changed',409);
-      result={...page,counts:{...result?.counts,...page.counts},commentCounts:{...result?.commentCounts,...page.commentCounts}};
+      Object.assign(counts, page.counts);
+      Object.assign(commentCounts, page.commentCounts);
+      result = { ...page, counts, commentCounts };
     }
     if(!result)throw new CommentAttachmentError('summary_unavailable',503);return result;
   },

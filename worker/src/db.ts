@@ -701,7 +701,14 @@ export async function runQuery(
 
     // Server-side permission floor (role-based write rules + own-row scoping).
     // A cached role must not let a demoted administrator grant themselves an ACL position or login identity.
-    if (['members', 'system_settings'].includes(table) && req.op !== 'select') {
+    if (['system_settings', 'custom_fields'].includes(table) && req.op !== 'select') {
+      // Both halves of required field settings must use the caller's live role
+      // and login binding, including conditional updates after an edit session.
+      const live = await liveMember(env, auth, { strict: true });
+      if (!live) return permissionDenied(table);
+      auth = { ...auth, member: { ...auth.member, role: live.role } };
+    }
+    if (table === 'members' && req.op !== 'select') {
       const live = await env.DB.prepare('SELECT role,is_active FROM members WHERE workspace_id=? AND id=?')
         .bind(ws,auth.member.id).first<{role:string;is_active:number}>();
       if (!live?.is_active) return permissionDenied(table);

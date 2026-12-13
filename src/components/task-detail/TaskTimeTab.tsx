@@ -1,3 +1,5 @@
+import { fetchBoardRows } from '@/lib/boardQueries';
+import { fromTable } from '@/lib/supabaseQuery';
 // 時間追蹤 tab (task detail).
 //
 // Backend: time_entries table via the supabase-compatible client.
@@ -12,7 +14,7 @@
 // floating timer widget (start/stop lives only in this tab); a cross-view
 // timer indicator is a future enhancement.
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Play, Square, Loader2, Timer, Plus, Trash2, Pencil } from 'lucide-react';
@@ -70,7 +72,6 @@ interface TeFilter extends PromiseLike<TeResult> {
   eq(col: string, val: unknown): TeFilter;
 }
 interface TeTable {
-  select(cols: string): TeFilter;
   insert(row: Row): PromiseLike<{ error: { message: string } | null }>;
   update(vals: Row): TeFilter;
   delete(): TeFilter;
@@ -86,6 +87,8 @@ const TaskTimeTab = ({ detail }: Props) => {
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [myRunning, setMyRunning] = useState<TimeEntry | null>(null); // mine, on ANY task
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const readTicket = useRef(0);
   const [busy, setBusy] = useState(false);
 
   // Manual add form
@@ -111,28 +114,30 @@ const TaskTimeTab = ({ detail }: Props) => {
 
   const load = useCallback(async () => {
     if (!taskId || !currentMemberId) return;
+    const ticket = ++readTicket.current;
     try {
       const [taskRes, runningRes] = await Promise.all([
-        timeEntries().select('*').eq('task_id', taskId),
-        // Running rows always have minutes 0 — cheap way to find my active timer on any task.
-        timeEntries().select('*').eq('member_id', currentMemberId).eq('minutes', 0),
+        fetchBoardRows<TimeEntry>(options => fromTable(supabase, 'time_entries').select('*', options).eq('task_id', taskId)),
+        fetchBoardRows<TimeEntry>(options => fromTable(supabase, 'time_entries').select('*', options).eq('member_id', currentMemberId).eq('minutes', 0)),
       ]);
-      if (taskRes.error) {
-        toast.error(t('taskDetail.time.loadFailed') + taskRes.error.message);
+      if (ticket !== readTicket.current) return;
+      if (taskRes.error || runningRes.error || !taskRes.data || !runningRes.data) {
+        setLoadError(true);
         return;
       }
-      const rows = ((taskRes.data ?? []) as unknown as TimeEntry[]).slice().sort((a, b) => {
+      setLoadError(false);
+      const rows = taskRes.data.sort((a, b) => {
         if (isRunning(a) !== isRunning(b)) return isRunning(a) ? -1 : 1;
         if (a.entry_date !== b.entry_date) return a.entry_date < b.entry_date ? 1 : -1;
         return (a.created_at || '') < (b.created_at || '') ? 1 : -1;
       });
       setEntries(rows);
-      const running = ((runningRes.data ?? []) as unknown as TimeEntry[])
+      const running = runningRes.data
         .filter(isRunning)
         .sort((a, b) => ((a.started_at || '') < (b.started_at || '') ? 1 : -1));
       setMyRunning(running[0] ?? null);
     } catch {
-      /* transient network failure — keep whatever we had */
+      if (ticket === readTicket.current) setLoadError(true);
     }
   }, [taskId, currentMemberId, t]);
 
@@ -144,7 +149,7 @@ const TaskTimeTab = ({ detail }: Props) => {
       await load();
       if (alive) setLoading(false);
     })();
-    return () => { alive = false; };
+    return () => { alive = false; readTicket.current++; };
   }, [load]);
 
   const runningHere = myRunning && myRunning.task_id === taskId ? myRunning : null;
@@ -157,6 +162,7 @@ const TaskTimeTab = ({ detail }: Props) => {
   }, [runningHere?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!task) return null;
+  if (loadError) return <p role="alert">{t('common.loadFailed')} <button className="underline" type="button" onClick={() => void load()}>{t('common.retry')}</button></p>;
 
   const canManageAll = permissions.canDeleteTask; // admin-style permission, mirrors server rule
   const canTouch = (e: TimeEntry) => e.member_id === currentMemberId || canManageAll;

@@ -1602,6 +1602,9 @@
     "partialFailed": "有 {{count}} 張任務沒有更新成功。"
   },
   "notification": {
+    "previousPage": "上一頁",
+    "nextPage": "下一頁",
+    "lastPage": "最末頁",
     "types": {
       "mention": "在留言中提及了你",
       "assign": "指派了你為負責人",
@@ -2121,6 +2124,9 @@
     "usageSelfHost": "自架版：先用金鑰向 /functions/v1/api-tokens/exchange 換取 15 分鐘有效的權杖，再用權杖呼叫 API，權限等同綁定的成員。詳見部署說明「用 API 金鑰操作 LIVO」。"
   },
   "requiredFields": {
+    "legacy": "舊版自訂欄位設定",
+    "loadError": "必填設定尚未讀取成功，請重試。",
+    "pending": "以下項目尚未確認儲存，請重試。",
     "saveSuccess": "必填欄位設定已儲存",
     "saveError": "儲存失敗，請稍後重試",
     "locked": "(固定)",

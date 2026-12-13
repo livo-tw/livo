@@ -614,6 +614,7 @@ function buildDigestBlocks(
 // ── Report builders ──
 
 interface ReportData {
+  today: string;
   completed: TaskInfo[];
   inProgress: TaskInfo[];
   overdue: TaskInfo[];
@@ -624,7 +625,7 @@ interface ReportData {
 function buildDefaultDailyReport(env: Env, memberName: string, data: ReportData): string {
   const link = (t: TaskInfo) => `<${taskUrl(env, t.taskKey)}|${mrkdwnLine(t.taskKey, 40)}>`;
   const lines: string[] = [];
-  lines.push(`📝 *${mrkdwnLine(memberName)} 的日報*  (${new Date().toISOString().split('T')[0]})`);
+  lines.push(`📝 *${mrkdwnLine(memberName)} 的日報*  (${data.today})`);
   lines.push('');
 
   lines.push('*✅ 今日完成：*');
@@ -671,11 +672,10 @@ function buildDefaultDailyReport(env: Env, memberName: string, data: ReportData)
 function buildDefaultWeeklyReport(env: Env, memberName: string, data: ReportData): string {
   const link = (t: TaskInfo) => `<${taskUrl(env, t.taskKey)}|${mrkdwnLine(t.taskKey, 40)}>`;
   const lines: string[] = [];
-  const now = new Date();
-  const weekStart = new Date(now);
-  weekStart.setDate(now.getDate() - now.getDay());
+  const weekStart = new Date(data.today);
+  weekStart.setUTCDate(weekStart.getUTCDate() - weekStart.getUTCDay());
   lines.push(
-    `📊 *${mrkdwnLine(memberName)} 的週報*  (${weekStart.toISOString().split('T')[0]} ~ ${now.toISOString().split('T')[0]})`
+    `📊 *${mrkdwnLine(memberName)} 的週報*  (${weekStart.toISOString().split('T')[0]} ~ ${data.today})`
   );
   lines.push('');
 
@@ -732,7 +732,7 @@ function applyCustomTemplate(template: string, data: ReportData): string {
     .replace(/\{\{overdue_tasks\}\}/g, () => format(data.overdue))
     .replace(/\{\{upcoming_deadlines\}\}/g, () => format(data.upcoming))
     .replace(/\{\{all_tasks\}\}/g, () => format(data.allTasks))
-    .replace(/\{\{date\}\}/g, new Date().toISOString().split('T')[0] as string)
+    .replace(/\{\{date\}\}/g, data.today)
     .replace(/\{\{task_count\}\}/g, String(data.allTasks.length))
     .replace(/\{\{completed_count\}\}/g, String(data.completed.length))
     .replace(/\{\{in_progress_count\}\}/g, String(data.inProgress.length))
@@ -930,11 +930,11 @@ export async function runSlackDigest(env: Env, _ctx: Ctx): Promise<void> {
 
         // Build report data based on scope (always workspace-scoped; the
         // all-tasks fall-through must not leak other tenants' tasks)
-        const today = now.toISOString().split('T')[0] as string;
-        const threeDaysLater = new Date(now.getTime() + 3 * 86400000)
+        const today = nowTW.toISOString().split('T')[0] as string;
+        const threeDaysLater = new Date(nowTW.getTime() + 3 * 86400000)
           .toISOString()
           .split('T')[0] as string;
-        const sevenDaysLater = new Date(now.getTime() + 7 * 86400000)
+        const sevenDaysLater = new Date(nowTW.getTime() + 7 * 86400000)
           .toISOString()
           .split('T')[0] as string;
 
@@ -968,11 +968,13 @@ export async function runSlackDigest(env: Env, _ctx: Ctx): Promise<void> {
           if (isCompleted) {
             // Check if completed recently (daily: today, weekly: this week)
             if (t.completed_at) {
-              const completedDate = t.completed_at.split('T')[0] as string;
+              const completedAt = Date.parse(t.completed_at);
+              if (!Number.isFinite(completedAt)) continue;
+              const completedDate = new Date(completedAt + 8 * 3_600_000).toISOString().slice(0, 10);
               if (cfg.report_type === 'daily' && completedDate === today) {
                 completed.push(t);
               } else if (cfg.report_type === 'weekly') {
-                const weekAgo = new Date(now.getTime() - 7 * 86400000)
+                const weekAgo = new Date(nowTW.getTime() - 7 * 86400000)
                   .toISOString()
                   .split('T')[0] as string;
                 if (completedDate >= weekAgo) completed.push(t);
@@ -997,6 +999,7 @@ export async function runSlackDigest(env: Env, _ctx: Ctx): Promise<void> {
         }
 
         const reportData: ReportData = {
+          today,
           completed: enrichTasks(completed, statusMap, projectMap),
           inProgress: enrichTasks(inProgress, statusMap, projectMap),
           overdue: enrichTasks(overdue, statusMap, projectMap),

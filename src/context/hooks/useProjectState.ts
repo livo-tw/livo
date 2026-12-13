@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { boardCollections } from '@/lib/boardCollections';
 import { toast } from 'sonner';
 import i18n from '@/i18n';
 import { logActivity } from '@/lib/activityLog';
@@ -13,12 +14,12 @@ export function useProjectState() {
   const [productLines, setProductLines] = useState<ProductLine[]>([]);
 
   const refreshProductLines = useCallback(async () => {
-    const { data } = await supabase.from('product_lines').select('*').order('sort_order');
+    const { data } = await boardCollections.product_lines();
     if (data) setProductLines(data.map(mapProductLine));
   }, []);
 
   const refreshProjects = useCallback(async () => {
-    const { data } = await supabase.from('projects').select('*');
+    const { data } = await boardCollections.projects();
     if (data) setAllProjects(data.map(mapProject));
   }, []);
 

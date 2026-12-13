@@ -42,7 +42,7 @@ beforeEach(() => {
       expect(url.searchParams.has('auth_id')).toBe(true);
       return json([{ id: 'eqa-caller', name: 'Example external caller', is_active: true }]);
     }
-    if (url.pathname === '/rest/v1/qa_issues') return json(issues.map(data => ({ data })), 200, { 'Content-Range': '0-2/8' });
+    if (url.pathname === '/rest/v1/qa_issues') return json(issues.map(data => ({ data })), 200, { 'Content-Range': issues.length === 3 ? '0-2/8' : issues.length ? `0-${issues.length - 1}/${issues.length}` : '*/0' });
     if (url.pathname === '/rest/v1/rpc/livo_qa_external_read') {
       expect(body.p_action).toBe('list');
       return denied ? json({ code: '42501', message: 'qa_forbidden' }, 403) : json({ issues, total: 8, hasMore: true });
@@ -57,7 +57,7 @@ const rosterCalls = () => calls.filter(call => call.path.endsWith('/livo_qa_exte
 
 describe('QA list participant display labels', () => {
   it('batches labels by the actual page projects and preserves pagination without exposing unrelated people', async () => {
-    const result = await service().handle({ action: 'list', input: { projectIds: ['project-a', 'project-b', 'project-hidden'] } });
+    const result = await service().handle({ action: 'list', input: { limit: 3, projectIds: ['project-a', 'project-b', 'project-hidden'] } });
     expect(result).toMatchObject({ issues, total: 8, hasMore: true, memberNames: {
       'member-example': 'Example engineer', 'eqa-tester-a': 'Example tester A', 'eqa-tester-b': 'Example tester B',
     } });

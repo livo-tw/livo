@@ -72,7 +72,7 @@ export interface UIContextType {
   setTaskDisplayMode: (m: TaskDisplayMode) => void;
   requiredFields: RequiredFieldsConfig;
   setRequiredFields: (fields: RequiredFieldsConfig) => void;
-  saveRequiredFields: (fields: RequiredFieldsConfig) => Promise<void>;
+  saveRequiredFields: (fields: RequiredFieldsConfig, before?: RequiredFieldsConfig, active?: () => boolean) => Promise<RequiredFieldsConfig>;
   isLoading: boolean;
 }
 

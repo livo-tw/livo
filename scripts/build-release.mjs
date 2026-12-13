@@ -302,6 +302,7 @@ if (skippedUntracked.length) {
 }
 for (const rel of ['docker-compose.yml', 'volumes/api/kong.yml', 'volumes/logs/vector.yml', 'volumes/db/roles.sql',
   ...['core.ts','handler.ts','backend.ts','index.ts'].map(file => `volumes/functions/member-invitations/${file}`),
+  ...['index.ts','backupSnapshot.ts'].map(file => `volumes/functions/scheduled-backup/${file}`),
   'volumes/functions/external-qa-admin/index.ts',
   'volumes/functions/external-qa-admin/handler.ts',
   ...['core.ts','index.ts'].map(file => `volumes/functions/approval-command/${file}`),
@@ -373,6 +374,7 @@ const migFiles = fs.readdirSync(MIGRATIONS_SRC)
   .filter(f => f.toLowerCase().endsWith('.sql'))
   .sort(); // 檔名為時間戳前綴，字典序 = 時間序
 if (migFiles.length === 0) die('supabase/migrations/ 下找不到任何 .sql');
+if (!migFiles.includes('20261213_backup_snapshot.sql')) die('Missing JSON backup snapshot migration');
 for (const required of [
   '20261118_qa_comment_attachments.sql',
   '20261119_task_comment_attachments.sql',

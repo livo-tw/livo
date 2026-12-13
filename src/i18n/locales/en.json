@@ -1664,6 +1664,9 @@
     "partialFailed": "{{count}} tasks were not updated."
   },
   "notification": {
+    "previousPage": "Previous page",
+    "nextPage": "Next page",
+    "lastPage": "Last page",
     "types": {
       "mention": "mentioned you in a comment",
       "assign": "assigned you as the assignee",
@@ -2183,6 +2186,9 @@
     "usageSelfHost": "Self-hosted: exchange the token at /functions/v1/api-tokens/exchange for a 15-minute access token, then call the API with that. It has the bound member's permissions. See \"用 API 金鑰操作 LIVO\" in the deployment guide."
   },
   "requiredFields": {
+    "legacy": "Legacy custom field settings",
+    "loadError": "Could not load required fields. Please retry.",
+    "pending": "Changes to the following items are unconfirmed. Please retry.",
     "saveSuccess": "Required field settings saved",
     "saveError": "Save failed, please try again later",
     "locked": "(locked)",

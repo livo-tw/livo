@@ -10,7 +10,7 @@ const state = vi.hoisted(() => ({ users: [] as User[], rows: [] as Record<string
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/context/MemberContext', () => ({ useMemberContext: () => ({ users: state.users }) }));
 vi.mock('@/integrations/supabase/client', () => ({ supabase: {
-  from: () => ({ select: () => ({ order: async () => ({ data: state.rows, error: null as null }) }) }),
+  from: () => ({ select: () => ({ order: () => ({ limit: async () => ({ data: state.rows, count: state.rows.length, error: null as null }) }) }) }),
 } }));
 
 const person = (id: string, name: string, sortOrder: number, isActive = true): User => ({

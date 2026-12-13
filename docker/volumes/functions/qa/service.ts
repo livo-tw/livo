@@ -70,13 +70,40 @@ class Store {
   rows(table: string, query: Row = {}): Promise<Row[]> { return this.request(`/rest/v1/${table}`, 'GET', undefined, query); }
   qaRows(table: string, query: Row = {}): Promise<Row[]> { return this.rows(table, { workspace_id: `eq.${WORKSPACE}`, ...query }); }
   rpc(name: string, body: unknown) { return this.request(`/rest/v1/rpc/${name}`, 'POST', body); }
-  async all(table: string, filters: Row = {}) {
+  // PostgREST may return fewer rows than requested even before the final
+  // page. Use its exact total and advance by the actual response size.
+  async page(table: string, filters: Row, start = 0, requested?: number) {
     const rows: Row[] = [];
-    for (let offset = 0; ; offset += 500) {
-      const page = await this.qaRows(table, { select: '*', order: 'id', offset, limit: 500, ...filters });
-      rows.push(...page); if (page.length < 500) return rows;
-      if (rows.length > 100000) return fail('qa_backup_too_large');
-    }
+    const seen = new Set<string>();
+    let total: number | undefined;
+    do {
+      const offset = start + rows.length;
+      const limit = requested === undefined ? 500 : requested - rows.length;
+      const response = await this.raw('/rest/v1/' + table, 'GET', undefined,
+        { select: '*', order: 'id', ...filters, offset, limit }, { Prefer: 'count=exact' });
+      const page = await response.json();
+      const range = response.headers.get('Content-Range');
+      const count = range?.split('/')[1];
+      if (!Array.isArray(page) || page.length > limit || !count || !/^\d+$/.test(count) ||
+        !Number.isSafeInteger(Number(count)) || (total !== undefined && total !== Number(count)))
+        return fail('qa_storage_unavailable', 503);
+      total = Number(count);
+      if (requested === undefined && total > 100000) return fail('qa_backup_too_large');
+      if ((!page.length && offset < total) || (page.length && (offset + page.length > total ||
+        range !== `${offset}-${offset + page.length - 1}/${total}`))) return fail('qa_storage_unavailable', 503);
+      for (const row of page) {
+        const key = row.id ?? row.data?.id;
+        if (typeof key === 'string') {
+          if (seen.has(key)) return fail('qa_storage_unavailable', 503);
+          seen.add(key);
+        }
+        rows.push(row);
+      }
+    } while (start + rows.length < total && (requested === undefined || rows.length < requested));
+    return { rows, total };
+  }
+  async all(table: string, filters: Row = {}) {
+    return (await this.page(table, { ...filters, workspace_id: `eq.${WORKSPACE}` })).rows;
   }
 }
 
@@ -336,10 +363,14 @@ export function createQaService(env: QaEnvironment, sessionToken: string) {
       // The projects whose QA the caller coordinates, so cards can offer triage outside the selected project.
       case 'my_coordination': {
         if (actor.external) return { projectIds: [] };
-        const rows = await db.qaRows('qa_project_coordination', { select: 'id', coordinator_id: `eq.${actor.id}`, order: 'id', limit: 1000 });
-        const ids = rows.map(row => String(row.id));
-        const open = ids.length ? await db.rows('projects', { select: 'id', id: `in.(${ids.map(id).join(',')})`, is_archived: 'eq.false' }) : [];
-        return { projectIds: open.map(row => String(row.id)).sort() };
+        const rows = await db.all('qa_project_coordination', { select: 'id', coordinator_id: `eq.${actor.id}` });
+        const projectIds: string[] = [];
+        for (let offset = 0; offset < rows.length; offset += 40) {
+          const ids = rows.slice(offset, offset + 40).map(row => id(row.id));
+          const open = await db.page('projects', { select: 'id', id: `in.(${ids.join(',')})`, is_archived: 'eq.false' });
+          for (const row of open.rows) projectIds.push(id(row.id));
+        }
+        return { projectIds: projectIds.sort() };
       }
       case 'members': case 'project_people': {
         const projectId = id(request.projectId);
@@ -470,8 +501,7 @@ export function createQaService(env: QaEnvironment, sessionToken: string) {
           const result: QaListResult = await externalRead(actor, 'list', { ...input, ...filters, offset, limit });
           return { ...result, ...displayMetadata(await listMemberProfiles(result.issues)) } satisfies QaListResult;
         }
-        const response = await db.raw('/rest/v1/qa_issues', 'GET', undefined, query, { Prefer: 'count=exact' });
-        const rows = await response.json(), total = Number(response.headers.get('Content-Range')?.split('/')[1] ?? rows.length);
+        const { rows, total } = await db.page('qa_issues', query, offset, limit);
         const issues: QaIssue[] = rows.map((r: Row) => r.data);
         return { issues, ...displayMetadata(await listMemberProfiles(issues)), total, hasMore: offset + rows.length < total } satisfies QaListResult;
       }

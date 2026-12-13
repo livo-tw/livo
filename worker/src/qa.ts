@@ -436,7 +436,7 @@ export async function handleQa(c:C):Promise<Response> {
     if(action==='deployment_permission')return c.json({deploymentOperator:await deploymentQueueOperator(c.env,auth)});
     // The projects whose QA the caller coordinates, so cards can offer triage outside the selected project.
     if(action==='my_coordination'){
-      const rows=await c.env.DB.prepare('SELECT q.id FROM qa_project_coordination q JOIN projects p ON p.workspace_id=q.workspace_id AND p.id=q.id AND p.is_archived=0 WHERE q.workspace_id=? AND q.coordinator_id=? ORDER BY q.id LIMIT 1000')
+      const rows=await c.env.DB.prepare('SELECT q.id FROM qa_project_coordination q JOIN projects p ON p.workspace_id=q.workspace_id AND p.id=q.id AND p.is_archived=0 WHERE q.workspace_id=? AND q.coordinator_id=? ORDER BY q.id')
         .bind(ws,auth.member.id).all<{id:string}>();
       return c.json({projectIds:rows.results.map(row=>row.id)});
     }

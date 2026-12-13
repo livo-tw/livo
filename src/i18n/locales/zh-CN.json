@@ -1602,6 +1602,9 @@
     "partialFailed": "有 {{count}} 张任务没有更新成功。"
   },
   "notification": {
+    "previousPage": "上一页",
+    "nextPage": "下一页",
+    "lastPage": "最后一页",
     "types": {
       "mention": "在留言中提及了你",
       "assign": "指派了你为负责人",
@@ -2121,6 +2124,9 @@
     "usageSelfHost": "自架版：先用密钥向 /functions/v1/api-tokens/exchange 换取 15 分钟有效的令牌，再用令牌调用 API，权限等同绑定的成员。详见部署说明「用 API 金鑰操作 LIVO」。"
   },
   "requiredFields": {
+    "legacy": "旧版自定义字段设置",
+    "loadError": "必填设置尚未读取成功，请重试。",
+    "pending": "以下项目尚未确认保存，请重试。",
     "saveSuccess": "必填栏位设定已储存",
     "saveError": "储存失败，请稍后重试",
     "locked": "(固定)",

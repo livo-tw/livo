@@ -181,7 +181,7 @@ const TaskDetailContent = ({ onClose }: Props) => {
           <div className="flex px-3 md:px-5 flex-shrink-0 overflow-x-auto overscroll-x-contain border-b border-border">
             {([
               { id: 'spec' as const,     label: t('task.tabs.spec'), icon: FileText,       count: 0 },
-              { id: 'comments' as const, label: t('task.tabs.comments'),     icon: MessageSquare,  count: taskComments.length },
+              { id: 'comments' as const, label: t('task.tabs.comments'),     icon: MessageSquare,  count: detail.commentsStatus === 'ready' ? taskComments.length : task.commentCount },
               { id: 'metrics' as const,  label: t('task.tabs.metrics'),     icon: Clock,          count: 0 },
               { id: 'time' as const,     label: t('task.tabs.time'),     icon: Timer,          count: 0 },
               { id: 'activity' as const, label: t('task.tabs.activity'), icon: History,        count: taskActivityLogs.length },
@@ -205,7 +205,7 @@ const TaskDetailContent = ({ onClose }: Props) => {
                 {activeTab === 'spec'      && <><TaskSpecTab detail={detail} /><RelatedKnowledge targetKind="task" targetId={task.id} /></>}
                 {activeTab === 'comments'  && <TaskCommentsTab detail={detail} />}
                 {activeTab === 'metrics'   && <TaskMetricsTab  detail={detail} />}
-                {activeTab === 'time'      && <TaskTimeTab     detail={detail} />}
+                {activeTab === 'time'      && <TaskTimeTab key={task.id} detail={detail} />}
                 {activeTab === 'activity'  && <TaskActivityTab detail={detail} />}
                 {activeTab === 'subtasks'  && <TaskSubtasksTab detail={detail} />}
               </div>

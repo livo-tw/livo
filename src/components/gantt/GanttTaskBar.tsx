@@ -1,3 +1,4 @@
+import { localTaskDate } from '@/lib/taskDueDate';
 import { useProjectColor } from '@/hooks/useProjectColor';
 import React from 'react';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
@@ -91,7 +92,7 @@ const GanttTaskBar = React.memo(({
           <p className="font-semibold">{task.taskKey}: {task.title}</p>
           <p className="text-muted-foreground">{t('gantt.tooltip.assignee')}{task.assigneeId ? users.find(u => u.id === task.assigneeId)?.name ?? '—' : t('gantt.tooltip.unassigned')}</p>
           <p className="text-muted-foreground">
-            {task.startedAt ? format(new Date(task.startedAt), 'yyyy/MM/dd') : '—'} ～ {task.dueDate ? format(new Date(task.dueDate), 'yyyy/MM/dd') : '—'}
+            {task.startedAt ? format(new Date(task.startedAt), 'yyyy/MM/dd') : '—'} ～ {task.dueDate ? format(localTaskDate(task.dueDate), 'yyyy/MM/dd') : '—'}
           </p>
         </TooltipContent>
       )}

@@ -176,7 +176,9 @@ const App = () => {
       }
     };
 
+    let acceptInitial = true;
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event: string, session: Session | null) => {
+      acceptInitial = false;
       setSession(session);
       setLoading(false);
       if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') {
@@ -185,13 +187,14 @@ const App = () => {
     });
 
     supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!acceptInitial) return;
       setSession(session);
       setLoading(false);
     }).catch(() => {
       setLoading(false);
     });
 
-    return () => subscription.unsubscribe();
+    return () => { acceptInitial = false; subscription.unsubscribe(); };
   }, []);
 
   if (loading) {

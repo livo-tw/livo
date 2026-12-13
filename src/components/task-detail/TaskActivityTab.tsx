@@ -29,7 +29,9 @@ const TaskActivityTab = ({ detail }: Props) => {
 
   return (
     <div className="space-y-1">
-      {taskActivityLogs.length === 0 ? (
+      {detail.activityStatus === 'loading' ? <p role="status">{t('common.loading')}</p>
+        : detail.activityStatus === 'error' ? <p role="alert">{t('common.loadFailed')} <button type="button" className="underline" onClick={detail.retryActivity}>{t('common.retry')}</button></p>
+        : taskActivityLogs.length === 0 ? (
         <p className="text-sm text-muted-foreground text-center py-8">{t('activity.noLogs')}</p>
       ) : (
         taskActivityLogs.map(log => {
