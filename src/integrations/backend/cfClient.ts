@@ -31,6 +31,7 @@ import type {
   ServerMsg,
 } from '../../../worker/src/protocol';
 import { observeApiFetch } from '@/lib/apiReachability';
+import { receivedSession, sessionTimeLeft } from '@/lib/sessionClock';
 
 // Re-exported so app code can swap `import type { Session } from '@supabase/supabase-js'`
 // for `import type { Session } from '@/integrations/backend/cfClient'`.
@@ -98,6 +99,7 @@ function saveSession(session: AuthSession): void {
 function clearSession(): void {
   memSession = null;
   refreshInFlight = null;
+  renewed = { steady: -Infinity, wall: -Infinity };
   sessionLoaded = true;
   try {
     localStorage.removeItem(AUTH_STORAGE_KEY);
@@ -125,37 +127,51 @@ function emitAuth(event: string, session: AuthSession | null): void {
 
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshInFlight: Promise<AuthSession | null> | null = null;
+// Whatever the server says, one renewal is followed by at least this much quiet.
+// The steady clock stops while a computer sleeps and the other one can be set, so
+// the quiet is over once either of them says so.
+const RENEWAL_GAP_MS = 30_000;
+let renewed = { steady: -Infinity, wall: -Infinity };
+const renewalWait = () =>
+  Math.max(0, RENEWAL_GAP_MS - Math.max(performance.now() - renewed.steady, Date.now() - renewed.wall));
 
 function scheduleAutoRefresh(session: AuthSession): void {
   if (refreshTimer !== null) clearTimeout(refreshTimer);
   if (!session.refresh_token) return;
-  const delayMs = session.expires_at * 1000 - Date.now() - 60_000;
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
     void refreshSession();
-  }, Math.max(0, delayMs));
+  }, Math.max(renewalWait(), sessionTimeLeft(session) - 60_000));
 }
 
 /**
  * Rotate the refresh token. Returns the new session, or null when the session
  * is gone (server rejected the refresh token → signed out locally).
- * A network failure keeps the current session and retries in 10 s.
+ * No network, a server that is restarting (5xx) or too busy (429) and an answer
+ * that cannot be read say nothing about the login: the current session is kept
+ * and the renewal is tried again in 10 s.
  */
 function refreshSession(): Promise<AuthSession | null> {
   if (refreshInFlight) return refreshInFlight;
+  if (renewalWait() > 0) return Promise.resolve(getStoredSession());
   const pending = (async (): Promise<AuthSession | null> => {
     const current = getStoredSession();
     if (!current || !current.refresh_token) return null;
-    let res: Response;
+    let answer: AuthResponse | null = null;
     try {
-      res = await fetchApiJson(`${API_URL}/api/auth/refresh`, {
+      const res = await fetchApiJson(`${API_URL}/api/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: current.refresh_token }),
       });
+      if (res.status < 500 && res.status !== 429) answer = (await res.json()) as AuthResponse;
     } catch {
-      if (getStoredSession() !== current) return null;
-      // Network hiccup — keep the session, retry shortly.
+      // No connection, or an answer that is not from the API.
+    }
+    // An older request must never restore or invalidate a newer login.
+    if (getStoredSession() !== current) return null;
+    // A refusal always says why, with status 200 or 401. Anything else is trouble on the way.
+    if (!answer?.session && !answer?.error) {
       if (refreshTimer !== null) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
@@ -163,19 +179,13 @@ function refreshSession(): Promise<AuthSession | null> {
       }, 10_000);
       return current;
     }
-    let body: AuthResponse | null = null;
-    try {
-      body = (await res.json()) as AuthResponse;
-    } catch {
-      body = null;
-    }
-    // An older request must never restore or invalidate a newer login.
-    if (getStoredSession() !== current) return null;
-    if (res.ok && body && body.session) {
-      saveSession(body.session);
-      scheduleAutoRefresh(body.session);
-      emitAuth('TOKEN_REFRESHED', body.session);
-      return body.session;
+    if (answer.session) {
+      const session = receivedSession(answer.session);
+      saveSession(session);
+      renewed = { steady: performance.now(), wall: Date.now() };
+      scheduleAutoRefresh(session);
+      emitAuth('TOKEN_REFRESHED', session);
+      return session;
     }
     // Refresh token rejected — the session is dead.
     clearSession();
@@ -189,12 +199,23 @@ function refreshSession(): Promise<AuthSession | null> {
   return pending;
 }
 
-/** Session with a still-valid access token (refreshes first when expired). */
+// Right after a renewal the login is good, whatever a clock set forward says.
+const lapsed = (session: AuthSession) => renewalWait() === 0 && sessionTimeLeft(session) <= 0;
+
+/**
+ * Session with a still-valid access token (refreshes first when expired).
+ * Throws like a lost connection when the token has expired and could not be
+ * renewed: sent anyway it would be refused, which looks like being signed out.
+ */
 async function ensureFreshSession(): Promise<AuthSession | null> {
   const s = getStoredSession();
   if (!s) return null;
-  if (s.expires_at * 1000 - Date.now() < 30_000) {
-    if (s.refresh_token) return refreshSession();
+  if (sessionTimeLeft(s) < 30_000) {
+    if (s.refresh_token) {
+      const current = await refreshSession();
+      if (current && lapsed(current)) throw new Error('Network error');
+      return current;
+    }
     clearSession();
     return null;
   }
@@ -962,7 +983,7 @@ const auth = {
           body && body.error ? body.error : { message: `Login failed (HTTP ${res.status})` };
         return { data: { user: null, session: null }, error };
       }
-      const session = body.session;
+      const session = receivedSession(body.session);
       saveSession(session);
       scheduleAutoRefresh(session);
       // async, like the mock (and supabase-js)
@@ -1014,18 +1035,20 @@ const auth = {
       }
       if (getStoredSession() !== current) return { error: { message: 'Session changed' } };
       // All previous refresh tokens are dead — persist the fresh session.
-      saveSession(body.session);
-      scheduleAutoRefresh(body.session);
-      emitAuth('TOKEN_REFRESHED', body.session);
+      const session = receivedSession(body.session);
+      saveSession(session);
+      scheduleAutoRefresh(session);
+      emitAuth('TOKEN_REFRESHED', session);
       return { error: null };
     } catch (e) {
       return { error: { message: errMsg(e) } };
     }
   },
 
-  async getSession(): Promise<{ data: { session: AuthSession | null }; error: null }> {
+  /** The kept session, with an error while it has expired and cannot be renewed. */
+  async getSession(): Promise<{ data: { session: AuthSession | null }; error: ApiError | null }> {
     let s = getStoredSession();
-    if (s && s.expires_at * 1000 <= Date.now()) {
+    if (s && sessionTimeLeft(s) <= 0) {
       if (s.refresh_token) {
         s = await refreshSession();
       } else {
@@ -1033,8 +1056,9 @@ const auth = {
         s = null;
       }
     }
-    if (s) scheduleAutoRefresh(s);
-    return { data: { session: s }, error: null };
+    // A renewal that is already due, or waiting to be tried again, keeps its time.
+    if (s && refreshTimer === null) scheduleAutoRefresh(s);
+    return { data: { session: s }, error: s && lapsed(s) ? { message: 'Network error' } : null };
   },
 
   async getUser(): Promise<{ data: { user: AuthUser | null }; error: null }> {
@@ -1085,12 +1109,12 @@ const auth = {
     };
   },
 
-  async setSession(tokens: { access_token: string; refresh_token?: string }): Promise<{
+  async setSession(tokens: { access_token: string; refresh_token?: string; expires_in?: number }): Promise<{
     data: { session: AuthSession | null };
     error: ApiError | null;
   }> {
     const claims = decodeJwtPayload(tokens.access_token);
-    const session: AuthSession = {
+    const session = receivedSession({
       user: {
         id: claims && typeof claims.sub === 'string' ? claims.sub : '',
         email: claims && typeof claims.email === 'string' ? claims.email : '',
@@ -1101,7 +1125,8 @@ const auth = {
         claims && typeof claims.exp === 'number'
           ? claims.exp
           : Math.floor(Date.now() / 1000) + 3600,
-    };
+      expires_in: tokens.expires_in,
+    });
     saveSession(session);
     scheduleAutoRefresh(session);
     return { data: { session }, error: null };
@@ -1152,7 +1177,7 @@ const auth = {
         const code = eb && typeof eb.error === 'string' ? eb.error : undefined;
         return { data: { user: null, session: null }, error: code ? { message, code } : { message } };
       }
-      const session = body.session;
+      const session = receivedSession(body.session);
       saveSession(session);
       scheduleAutoRefresh(session);
       setTimeout(() => { if (getStoredSession() === session) emitAuth('SIGNED_IN', session); }, 0);
@@ -1209,7 +1234,7 @@ const auth = {
         const code = eb && typeof eb.error === 'string' ? eb.error : undefined;
         return { data: { user: null, session: null }, error: code ? { message, code } : { message } };
       }
-      const session = body.session;
+      const session = receivedSession(body.session);
       saveSession(session);
       scheduleAutoRefresh(session);
       setTimeout(() => { if (getStoredSession() === session) emitAuth('SIGNED_IN', session); }, 0);

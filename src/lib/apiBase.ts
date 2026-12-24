@@ -3,7 +3,9 @@
 // - Cloudflare Worker (VITE_API_URL set) — the current backend
 // - legacy Supabase (VITE_SUPABASE_* set) — kept until final cleanup
 
+import type { AuthSession } from '../../worker/src/protocol';
 import { SUPABASE_URL, supabaseAuthStorageKey } from '@/lib/gatewayUrl';
+import { sessionTimeLeft } from '@/lib/sessionClock';
 
 export const API_URL = (import.meta.env.VITE_API_URL as string | undefined) || '';
 export const USE_CF_BACKEND = !!API_URL;
@@ -30,8 +32,8 @@ export function getAccessTokenSync(): string | null {
   try {
     if (USE_CF_BACKEND) {
       const s = localStorage.getItem('livo-auth');
-      if (s) return (JSON.parse(s)?.access_token as string) ?? null;
-      return null;
+      const session = s && JSON.parse(s) as AuthSession;
+      return session && sessionTimeLeft(session) > 0 ? session.access_token : null;
     }
     // The same key supabase-js stores the session under (derived from the
     // resolved gateway origin, including Docker's same-origin proxy).

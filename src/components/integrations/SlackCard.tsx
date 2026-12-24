@@ -24,6 +24,7 @@ import {
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { useLicense } from '@/context/LicenseContext';
+import { accessToken } from '@/lib/accessToken';
 import { fnUrl, USE_CF_BACKEND } from '@/lib/apiBase';
 import UpgradePrompt from '@/components/UpgradePrompt';
 import { Field, inputCls } from './shared';
@@ -62,8 +63,7 @@ interface SlackChannel {
 
 /** Authenticated fetch to a backend function — works for both CF + legacy backends. */
 async function authFetch(fnName: string, init?: RequestInit): Promise<Response> {
-  const { data } = await supabase.auth.getSession();
-  const token = data?.session?.access_token ?? '';
+  const token = await accessToken();
   const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined) };
   if (token) headers.Authorization = `Bearer ${token}`;
   return fetch(fnUrl(fnName), { ...init, headers });

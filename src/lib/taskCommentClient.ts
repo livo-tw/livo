@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { supabase } from '@/integrations/supabase/client';
+import { accessToken } from '@/lib/accessToken';
 import { fnUrl } from '@/lib/apiBase';
 import { SUPABASE_URL } from '@/lib/gatewayUrl';
 import { randomUUID } from '@/lib/generateId';
@@ -12,9 +12,9 @@ export type TaskCommentResume = { id?: string; taskId?: string; file?: File; upl
 export type TaskCommentReceipt = { comment: { id: string; task_id: string; user_id: string; content: string; created_at: string }; commentCount: number; attachmentCount?: number };
 export type TaskAttachmentSummary={workspaceId:string;actorId:string;counts:Record<string,number>;commentCounts:Record<string,number>;storageUsedBytes:number;storageUsageSource:'workspace_quota'|'task_attachment_accounting'};
 async function headers() {
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session?.access_token) throw new CommentAttachmentError('unauthorized',401);
-  return { Authorization: `Bearer ${session.access_token}`, ...(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ? {apikey:String(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY)} : {}) };
+  const token = await accessToken();
+  if (!token) throw new CommentAttachmentError('unauthorized',401);
+  return { Authorization: `Bearer ${token}`, ...(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ? {apikey:String(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY)} : {}) };
 }
 async function checked(response: Response) {
   if (!response.ok) { const error = await response.json().catch(() => ({})); throw new CommentAttachmentError(error.error?.code || `http_${response.status}`,response.status); }

@@ -14,6 +14,10 @@ const inboxMigration=fs.readFileSync(path.join(root,'supabase/migrations',inboxN
 const memberGate=fs.readFileSync(path.join(root,'supabase/migrations/20261019_active_member_gate.sql'),'utf8');
 const mentionName='20261207_qa_comment_mentions.sql';
 const mentionMigration=fs.readFileSync(path.join(root,'supabase/migrations',mentionName),'utf8');
+const typesName='20261224_markdown_zip_attachments.sql',taskMediaName='20261119_task_comment_attachments.sql';
+const typesMigration=fs.readFileSync(path.join(root,'supabase/migrations',typesName),'utf8');
+const commonName='20261225_common_attachment_types.sql',commonMigration=fs.readFileSync(path.join(root,'supabase/migrations',commonName),'utf8');
+const taskMediaMigration=fs.readFileSync(path.join(root,'supabase/migrations',taskMediaName),'utf8');
 const quote=v=>"'"+String(v).replaceAll("'","''")+"'",json=v=>quote(JSON.stringify(v))+'::jsonb';
 export function plan(){
  const base=retentionPlan(),slack=qaSlackDeliveryProbe(),cases=[];let assertions=base.summary.assertions+slack.assertions;
@@ -267,8 +271,44 @@ export function plan(){
    `SELECT public.livo_qa_external_inbox_email_target('00000000-0000-0000-0000-000000000055',${quote(inboxOwner)})`,
    '42501','permission denied');
  error('member SQL cannot invoke the service publication helper',`SELECT public.livo_qa_publish_comment_attachments(${member},${quote(issue)},'{}')`,'42501','permission denied');
+ // Markdown and ZIP: a full install has the task comment functions beside the QA ones.
+ const asMember="SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub',(SELECT auth_id::text FROM qa_test.type_member),false);";
+ const word='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+ const typeId=n=>'40000000-0000-4000-8000-00000000000'+n;
+ cases.push(`RESET ROLE; CREATE TABLE qa_test.type_member AS SELECT auth_id FROM public.members WHERE id='m-member'; GRANT SELECT ON qa_test.type_member TO authenticated;
+  CREATE TABLE IF NOT EXISTS public.comments(id text PRIMARY KEY,task_id text NOT NULL REFERENCES public.tasks(id),user_id text NOT NULL,content text NOT NULL);
+  UPDATE public.members SET is_active=true WHERE id='m-member';`,taskMediaMigration,
+  `UPDATE storage.buckets SET allowed_mime_types=allowed_mime_types||'audio/mpeg'::text WHERE id='qa-evidence';
+   CREATE TABLE qa_test.type_functions AS SELECT oid,proowner,proacl,prosecdef,proconfig FROM pg_proc WHERE oid IN ('public.livo_qa_restore(uuid,jsonb,boolean)'::regprocedure,'public.livo_task_comment_upload_init(text,text,text,text,bigint)'::regprocedure);`,
+  asMember);
+ error('Markdown task comment upload is refused before the migration',`SELECT public.livo_task_comment_upload_init('t-test','${typeId(1)}','notes.md','text/markdown',7)`,'22023','invalid_file');
+ cases.push('RESET ROLE;',typesMigration,typesMigration);
+ check('repeated migration lists each new type once and keeps types an installation added',
+  `(SELECT bool_and((SELECT count(*) FROM unnest(b.allowed_mime_types) t WHERE t IN ('text/markdown','application/zip'))=2 AND 'text/plain'=ANY(b.allowed_mime_types)) AND count(*)=2
+    FROM storage.buckets b WHERE b.id IN ('qa-evidence','task-comment-media')) AND (SELECT 'audio/mpeg'=ANY(allowed_mime_types) FROM storage.buckets WHERE id='qa-evidence')`);
+ check('patched functions keep their identity, owner, grants and settings',
+  `(SELECT count(*)=2 FROM qa_test.type_functions b JOIN pg_proc p ON p.oid=b.oid AND p.proowner=b.proowner AND p.proacl IS NOT DISTINCT FROM b.proacl AND p.prosecdef=b.prosecdef AND p.proconfig IS NOT DISTINCT FROM b.proconfig)`);
+ cases.push(asMember);
+ error('Word task comment upload is refused before its migration',`SELECT public.livo_task_comment_upload_init('t-test','${typeId(4)}','plan.docx','${word}',7)`,'22023','invalid_file');
+ cases.push('RESET ROLE;',commonMigration,commonMigration);
+ check('repeated common types migration adds each type once to both buckets and keeps installation types',
+  `(SELECT bool_and((SELECT count(*)=count(DISTINCT t) FROM unnest(b.allowed_mime_types) t) AND b.allowed_mime_types@>ARRAY['${word}','video/quicktime','image/heic','application/vnd.rar','application/x-7z-compressed','text/csv','application/json','application/zip']) AND count(*)=2
+    FROM storage.buckets b WHERE b.id IN ('qa-evidence','task-comment-media')) AND (SELECT 'audio/mpeg'=ANY(allowed_mime_types) FROM storage.buckets WHERE id='qa-evidence')`);
+ check('functions patched twice keep their identity, owner, grants and settings, and list each type once',
+  `(SELECT count(*)=2 FROM qa_test.type_functions b JOIN pg_proc p ON p.oid=b.oid AND p.proowner=b.proowner AND p.proacl IS NOT DISTINCT FROM b.proacl AND p.prosecdef=b.prosecdef AND p.proconfig IS NOT DISTINCT FROM b.proconfig
+    WHERE array_length(string_to_array(p.prosrc,'''application/x-7z-compressed'''),1)=2 AND array_length(string_to_array(p.prosrc,'''text/csv'''),1)=2)`);
+ cases.push(asMember);
+ rpcThenCheck('Word task comment upload is reserved with its exact type',`public.livo_task_comment_upload_init('t-test','${typeId(4)}','plan.docx','${word}',7)`,`result->>'mime_type'='${word}'`);
+ rpcThenCheck('Markdown task comment upload is reserved with its exact type',`public.livo_task_comment_upload_init('t-test','${typeId(1)}','notes.md','text/markdown',7)`,"result->>'mime_type'='text/markdown'");
+ rpcThenCheck('ZIP task comment upload is reserved with its exact type',`public.livo_task_comment_upload_init('t-test','${typeId(2)}','logs.zip','application/zip',7)`,"result->>'mime_type'='application/zip'");
+ error('HTML task comment upload stays refused',`SELECT public.livo_task_comment_upload_init('t-test','${typeId(3)}','page.html','text/html',7)`,'22023','invalid_file');
+ cases.push('RESET ROLE; SET ROLE service_role;');
+ const restoreTypes=mime=>`public.livo_qa_restore('00000000-0000-0000-0000-000000000003',${json({qa_issues:[],qa_commands:[],qa_events:[],qa_comments:[],qa_uploads:[],qa_slack_links:[],
+  qa_attachments:[{id:'restored-file',workspace_id:'default',issue_id:issue,uploaded_by:'m-member',file_name:'example',mime_type:mime,size:7,storage_path:`default/${issue}/restored-file`,created_at:'2026-11-10T00:00:00Z'}]})},true)`;
+ for(const mime of ['text/markdown','application/zip',word,'text/csv'])check(`backup with a ${mime} attachment passes restore validation`,`${restoreTypes(mime)}->>'validateOnly'='true'`);
+ error('backup with an HTML attachment is still refused',`SELECT ${restoreTypes('text/html')}`,'22023','invalid_issue');
  cases.push(slack.sql,"RESET ROLE; SELECT json_build_object('status','passed','assertions',(SELECT count(*) FROM qa_test.results));");
- return{sql:[base.sql,...cases].join('\n'),summary:{assertions,migrationApplications:2,migrations:[...base.summary.migrations,name,workflowName,...slack.migrations,inboxName,mentionName]}};
+ return{sql:[base.sql,...cases].join('\n'),summary:{assertions,migrationApplications:2,migrations:[...base.summary.migrations,name,workflowName,...slack.migrations,inboxName,mentionName,taskMediaName,typesName,commonName]}};
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const args=process.argv.slice(2),option=k=>args.includes(k)?args[args.indexOf(k)+1]:undefined,current=plan();

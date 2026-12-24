@@ -10,8 +10,9 @@ import { runQuery } from '../src/db';
 // Real schema.sql triggers and foreign keys on node:sqlite, as in qa.test.ts.
 describe('deleting bugs and tasks on the cloud server', () => {
   let db: DatabaseSync;
-  let removed: string[];
+  let removed: string[], aborted: string[];
   let pending: Promise<unknown>[];
+  let announced: Array<{ table: string; eventType: string; old: unknown }>;
   beforeEach(() => {
     db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys=ON');
@@ -29,25 +30,28 @@ describe('deleting bugs and tasks on the cloud server', () => {
       INSERT INTO workspaces(id,name,storage_limit_mb) VALUES('ws-a','A',100);
       INSERT INTO statuses(workspace_id,id,name,sort_order,is_done,auto_start) VALUES
         ('ws-a','todo','To do',1,0,0),('ws-a','doing','Doing',2,0,1),('ws-a','done','Done',3,1,0),('ws-b','todo-b','To do',0,0,0);`);
-    removed = []; pending = [];
+    removed = []; aborted = []; pending = []; announced = [];
   });
   afterEach(() => db.close());
   function atomic(fn: () => void) { db.exec('BEGIN'); try { fn(); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; } }
+  // D1's meta.changes: every row the statement wrote, those of its triggers included.
+  const written = () => Number((db.prepare('SELECT total_changes() AS n').get() as { n: number }).n);
+  const write = (sql: string, args: unknown[]) => { const before = written(); db.prepare(sql).run(...args as never[]); return { results: [], success: true, meta: { changes: written() - before } }; };
   function environment(beforeBatch?: () => void): Env {
     const statement = (sql: string, args: unknown[] = []) => ({
       bind: (...params: unknown[]) => statement(sql, params),
       all: async () => ({ results: db.prepare(sql).all(...args as never[]), success: true }),
       first: async () => db.prepare(sql).get(...args as never[]) ?? null,
-      run: async () => ({ success: true, meta: { changes: Number(db.prepare(sql).run(...args as never[]).changes) } }),
+      run: async () => write(sql, args),
       // Like D1: a batch result carries meta.changes for writes and rows for reads.
       execute: () => /^\s*SELECT\b|\bRETURNING\b/i.test(sql)
         ? { results: db.prepare(sql).all(...args as never[]), success: true, meta: { changes: 0 } }
-        : { results: [], success: true, meta: { changes: Number(db.prepare(sql).run(...args as never[]).changes) } },
+        : write(sql, args),
     });
     return {
       DB: { prepare: (sql: string) => statement(sql), batch: async (stmts: Array<{ execute: () => unknown }>) => { let out: unknown[] = []; beforeBatch?.(); atomic(() => { out = stmts.map(s => s.execute()); }); return out; } },
-      REALTIME: { idFromName: (name: string) => name, get: () => ({ fetch: async () => new Response('ok') }) },
-      ATTACHMENTS: { head: async () => null, delete: async (keys: string | string[]) => { removed.push(...[keys].flat()); }, resumeMultipartUpload: () => ({ abort: async () => {} }) },
+      REALTIME: { idFromName: (name: string) => name, get: () => ({ fetch: async (_url: string, init: RequestInit) => { announced.push(...JSON.parse(String(init.body))); return new Response('ok'); } }) },
+      ATTACHMENTS: { head: async () => null, delete: async (keys: string | string[]) => { removed.push(...[keys].flat()); }, resumeMultipartUpload: (key: string) => ({ abort: async () => { aborted.push(key); } }) },
     } as unknown as Env;
   }
   const ctx = { waitUntil: (work: Promise<unknown>) => { pending.push(work); } };
@@ -69,20 +73,26 @@ describe('deleting bugs and tasks on the cloud server', () => {
     issue = (await executeQaAction(environment(), admin, { action: 'get', id: 'bug-1' }, ctx) as { issue: QaIssue }).issue;
     db.exec(`INSERT INTO qa_upload_sessions(workspace_id,id,issue_id,actor_id,file_name,mime_type,expected_size,storage_key,state,created_at,expires_at)
         VALUES('ws-a','up-1','bug-1','reporter','a.png','image/png',2048,'qa/ws-a/bug-1/up-1','finalizing','now','later');
+      INSERT INTO qa_upload_sessions(workspace_id,id,issue_id,actor_id,file_name,mime_type,expected_size,storage_key,multipart_id,state,created_at,expires_at)
+        VALUES('ws-a','up-2','bug-1','reporter','half.mp4','video/mp4',4096,'qa/ws-a/bug-1/up-2','mp-2','uploading','now','later');
       INSERT INTO qa_attachments(workspace_id,id,issue_id,uploaded_by,file_name,mime_type,size,storage_key,created_at) VALUES('ws-a','up-1','bug-1','reporter','a.png','image/png',2048,'qa/ws-a/bug-1/up-1','now');
       INSERT INTO qa_slack_links(id,workspace_id,issue_id,team_id,channel_id,thread_ts,card_ts,created_at) VALUES('link-1','ws-a','bug-1','T1','C1','1.0','1.1','now');
       INSERT INTO notifications(workspace_id,id,recipient_id,sender_id,type,content,is_read,created_at) VALUES('ws-a','n-other','admin','reporter','qa_update','{"kind":"qa","issueId":"bug-2"}',0,'now');`);
     expect(count('notifications')).toBeGreaterThan(1);
     expect((db.prepare("SELECT storage_used_bytes AS n FROM workspaces WHERE id='ws-a'").get() as { n: number }).n).toBe(2048);
 
+    announced = [];
     await expect(remove(admin, issue)).resolves.toEqual({ id: 'bug-1', deleted: true });
     await Promise.all(pending);
+    expect(announced).toEqual([expect.objectContaining({ table: 'qa_issues', eventType: 'DELETE', old: { id: 'bug-1', workspace_id: 'ws-a', project_id: 'project-a' } })]);
     for (const table of ['qa_issues', 'qa_comments', 'qa_events', 'qa_attachments', 'qa_upload_sessions', 'qa_slack_links', 'qa_commands']) expect(count(table)).toBe(0);
     expect(db.prepare("SELECT id FROM notifications").all()).toEqual([{ id: 'n-other' }]);
     expect((db.prepare("SELECT storage_used_bytes AS n FROM workspaces WHERE id='ws-a'").get() as { n: number }).n).toBe(0);
     expect(db.prepare("SELECT user_id,action,target_type,task_id,task_key,detail FROM activity_logs WHERE action='delete_qa_issue'").get())
       .toEqual({ user_id: 'admin', action: 'delete_qa_issue', target_type: 'qa', task_id: 'bug-1', task_key: '#bug-1', detail: 'Login fails' });
-    expect(removed).toEqual(['qa/ws-a/bug-1/up-1']);
+    // Nothing of it stays in storage, an upload that never finished included.
+    expect(removed.sort()).toEqual(['qa/ws-a/bug-1/up-1', 'qa/ws-a/bug-1/up-2']);
+    expect(aborted).toEqual(['qa/ws-a/bug-1/up-2']);
   });
 
   it('lets the reporter delete only while the bug is new, and QA admins at any time', async () => {
@@ -101,6 +111,7 @@ describe('deleting bugs and tasks on the cloud server', () => {
 
   it('deletes nothing when the bug changed meanwhile, the role was revoked or it belongs to another workspace', async () => {
     const issue = await report();
+    announced = [];
     await expect(remove(admin, { ...issue, version: issue.version + 1 })).rejects.toMatchObject({ code: 'qa_conflict' });
     // Re-triaged between the read and the transaction: every statement re-checks the version.
     const raced = environment(() => db.exec("UPDATE qa_issues SET version=version+1,data=json_set(data,'$.version',version+1) WHERE id='bug-1'"));
@@ -113,6 +124,9 @@ describe('deleting bugs and tasks on the cloud server', () => {
     await expect(remove(qaLead, fresh, demoted)).rejects.toMatchObject({ code: 'qa_conflict' });
     await expect(remove(as('member-b', 'admin', 'ws-b'), fresh)).rejects.toMatchObject({ code: 'qa_not_found' });
     expect(count('qa_issues')).toBe(1);
+    await Promise.all(pending);
+    expect(announced).toEqual([]);
+    expect([...removed, ...aborted]).toEqual([]);
   });
 
   it('lets a member delete a task they created that nobody has picked up, and admins any task', async () => {

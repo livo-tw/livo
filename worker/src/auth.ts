@@ -190,6 +190,7 @@ export async function prepareAuthSession(env: Env, userId: string, email: string
     access_token,
     refresh_token,
     expires_at: exp,
+    expires_in: exp - Math.floor(Date.now() / 1000),
   };
   return { session, tokenHash, createdAt: nowIso, refreshExpiresAt: expiresIso };
 }

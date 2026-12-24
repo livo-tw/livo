@@ -18,6 +18,16 @@ describe('private ordinary task comment attachment contract',()=>{
     expect(()=>commentSignature('image/png',new TextEncoder().encode('<script>bad</script>'))).toThrow('file_signature');
     expect(()=>commentSignature('text/plain',new TextEncoder().encode('<svg></svg>'))).toThrow('file_signature');
   });
+  it('accepts Markdown and ZIP by content while still refusing renamed files',()=>{
+    const bytes=(value:string)=>new TextEncoder().encode(value);
+    for(const name of ['notes.md','NOTES.MD','notes.markdown'])expect(commentFileError({name,type:'text/markdown',size:8})).toBeUndefined();
+    expect(commentFileError({name:'logs.zip',type:'application/zip',size:8})).toBeUndefined();
+    expect(commentFileError({name:'page.html',type:'text/markdown',size:8})).toBe('file_type');
+    expect(()=>commentSignature('text/markdown',bytes('# 說明\n```html\n<html><script></script></html>\n```'))).not.toThrow();
+    expect(()=>commentSignature('text/markdown',new Uint8Array([35,0,35]))).toThrow('file_signature');
+    for(const start of ['PK\x03\x04','PK\x05\x06','PK\x07\x08'])expect(()=>commentSignature('application/zip',bytes(start+'rest'))).not.toThrow();
+    expect(()=>commentSignature('application/zip',bytes('MZ program'))).toThrow('file_signature');
+  });
   it('accepts attachment-only comments and deduplicates mention recipients',()=>{
     const parsed=commentPublishInput({taskId:'task-example',commandId:id,body:'<p></p>',uploadIds:[id],mentionIds:['member-example','member-example']});
     expect(parsed.mentionIds).toEqual(['member-example']);

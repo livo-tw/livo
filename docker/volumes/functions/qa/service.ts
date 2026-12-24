@@ -2,6 +2,7 @@ import { parseDeploymentEnvironments } from './environments.ts';
 import { applyQaCommand, canQaComment, canQaDelete, createQaIssue, normalizeQaListFilters, qaEventDetail, qaIdSearch, qaNotificationRecipients, QaError, qaCommentAttachmentIds, qaCommentMentionIds, qaEventAttachmentIds, QA_MAX_FILE_BYTES, QA_STATES,
   type QaAttachment, type QaCommand, type QaContext, type QaCreateInput, type QaIssue,
   type QaListInput, type QaListResult, type QaPersonProfile } from './domain.ts';
+import { ATTACHMENT_TYPES } from './attachmentTypes.ts';
 import { validateQaBackup } from './restore.ts';
 import { syncQaSlackIssue } from './slackSync.ts';
 import { parseQaWorkflow, validateQaWorkflow } from './workflow.ts';
@@ -24,7 +25,7 @@ const EXTERNAL_QA_ACTIONS = new Set([
   'list', 'get', 'create', 'command', 'comment', 'delete', 'upload_init', 'upload_complete', 'download', 'task_references',
 ]);
 export const QA_BACKUP_TABLES = ['qa_issues', 'qa_commands', 'qa_events', 'qa_comments', 'qa_uploads', 'qa_attachments', 'qa_slack_links','qa_project_coordination','qa_coordination_commands'] as const;
-const MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/mp4', 'video/webm', 'application/pdf', 'text/plain']);
+const MIMES = new Set(ATTACHMENT_TYPES.values());
 const fail = (code: string, status = 400): never => { throw new QaError(code, status); };
 const object = (v: unknown): Row => v && typeof v === 'object' && !Array.isArray(v) ? v as Row : fail('qa_invalid_request');
 const id = (v: unknown): string => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(v) ? v : fail('qa_invalid_id');

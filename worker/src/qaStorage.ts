@@ -3,6 +3,7 @@ import type { AppContext, Env } from './env';
 import { QaError, QA_MAX_FILE_BYTES, QA_PART_BYTES, type QaAttachment } from './qa/domain';
 import { getQaIssue, qaHash, qaId, qaReadBody, requireQaEnabled } from './qa';
 import { ensureKnowledgeImportUsageReconciled } from './knowledgeImportStorage';
+import { attachmentContentMatches, attachmentType } from './attachmentTypes';
 import { ImportError } from './knowledgeImport';
 import { cleanupExpiredQaUploads } from './functions/qaUploadCleanup';
 
@@ -11,31 +12,14 @@ interface Session {
   workspace_id:string;id:string;issue_id:string;actor_id:string;file_name:string;mime_type:string;
   expected_size:number;storage_key:string;multipart_id:string|null;state:string;expires_at:string;purpose:'issue'|'comment';
 }
-const TYPES:Record<string,string[]>={
-  'image/png':['png'],'image/jpeg':['jpg','jpeg'],'image/webp':['webp'],'image/gif':['gif'],
-  'video/mp4':['mp4'],'application/pdf':['pdf'],'text/plain':['txt','log'],
-  'text/csv':['csv'],'application/json':['json'],
-};
 export function qaFileInput(name:unknown,mime:unknown,size:unknown) {
   if(typeof name!=='string'||!name.trim()||name.length>180||/[\x00-\x1f\\/]/.test(name))throw new QaError('qa_invalid_file_name');
-  if(typeof mime!=='string'||!TYPES[mime]||!TYPES[mime].includes(name.split('.').pop()!.toLowerCase()))throw new QaError('qa_invalid_file_type');
+  if(typeof mime!=='string'||!mime||attachmentType(name)!==mime)throw new QaError('qa_invalid_file_type');
   if(!Number.isSafeInteger(size)||Number(size)<=0||Number(size)>QA_MAX_FILE_BYTES)throw new QaError('qa_file_too_large',413);
   return {fileName:name.trim(),mimeType:mime,size:Number(size)};
 }
 export function qaCheckSignature(mime:string,bytes:Uint8Array):void {
-  const ascii=(a:number,b:number)=>new TextDecoder().decode(bytes.slice(a,b));
-  let valid=false;
-  if(mime==='image/png')valid=bytes.length>=8&&[137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v);
-  else if(mime==='image/jpeg')valid=bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
-  else if(mime==='image/gif')valid=['GIF87a','GIF89a'].includes(ascii(0,6));
-  else if(mime==='image/webp')valid=ascii(0,4)==='RIFF'&&ascii(8,12)==='WEBP';
-  else if(mime==='video/mp4')valid=bytes.length>=12&&ascii(4,8)==='ftyp';
-  else if(mime==='application/pdf')valid=ascii(0,5)==='%PDF-';
-  else if(mime.startsWith('text/')||mime==='application/json'){
-    // Text is always downloaded as an attachment; HTML/SVG/script uploads are rejected.
-    try{const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(bytes.slice(0,Math.min(bytes.length,8192)),{stream:true});valid=!text.includes('\0')&&!/<\s*(?:!doctype\s+html|html|svg|script)\b/i.test(text);}catch{valid=false;}
-  }
-  if(!valid)throw new QaError('qa_file_signature_mismatch');
+  if(!attachmentContentMatches(mime,bytes))throw new QaError('qa_file_signature_mismatch');
 }
 export function qaAttachmentWire(row:Record<string,unknown>):QaAttachment {
   return {id:String(row.id),issueId:String(row.issue_id),fileName:String(row.file_name),mimeType:String(row.mime_type),size:Number(row.size),uploadedBy:String(row.uploaded_by),createdAt:String(row.created_at),commentId:row.comment_id==null?null:String(row.comment_id), ...(row.event_id==null?{}:{eventId:String(row.event_id)})};

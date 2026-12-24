@@ -22,6 +22,7 @@ function releaseOnExit(fieldKey: string, memberId: string) {
   try {
     const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '';
     const token = getAccessTokenSync() || key;
+    if (!token) return; // The lock ran out long before the login did.
     void fetch(rpcUrl('release_field_lock'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', apikey: key, Authorization: `Bearer ${token}` },

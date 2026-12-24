@@ -1,6 +1,8 @@
-import { supabase, USING_MOCK_BACKEND } from '@/integrations/supabase/client';
+import { USING_MOCK_BACKEND } from '@/integrations/supabase/client';
 import { createClient } from '@supabase/supabase-js';
+import { accessToken } from '@/lib/accessToken';
 import { fnUrl } from '@/lib/apiBase';
+import { ATTACHMENT_TYPES, attachmentType } from '@/lib/attachmentTypes';
 import { observeApiFetch } from '@/lib/apiReachability';
 import { SUPABASE_URL } from '@/lib/gatewayUrl';
 import { parseQaWorkflow, validateQaWorkflow, type QaWorkflow } from './workflow';
@@ -43,21 +45,13 @@ export interface QaUploadResume {
   issueId?: string; file?: File; upload?: QaUpload; attachment?: QaAttachment; purpose?: 'issue' | 'comment';
   parts?: Array<{ partNumber: number; etag: string }>;
 }
-const commonFileTypes: Record<string, string[]> = {
-  'image/png': ['png'], 'image/jpeg': ['jpg', 'jpeg'], 'image/webp': ['webp'], 'image/gif': ['gif'],
-  'video/mp4': ['mp4'], 'application/pdf': ['pdf'], 'text/plain': ['txt', 'log'],
-};
-export function qaUploadFileTypes(): Record<string, string[]> {
-  return import.meta.env.VITE_API_URL
-    ? { ...commonFileTypes, 'text/csv': ['csv'], 'application/json': ['json'] }
-    : { ...commonFileTypes, 'video/webm': ['webm'] };
-}
 export function qaValidateUploadFile(file: File): 'file_size' | 'file_type' | 'file_name' | undefined {
   if (!file.size || file.size > QA_MAX_FILE_BYTES) return 'file_size';
   const cloud = !!import.meta.env.VITE_API_URL;
   if (!file.name.trim() || file.name.length > (cloud ? 180 : 255) || /[\x00-\x1f\\/]/.test(file.name)) return 'file_name';
-  const extensions = qaUploadFileTypes()[file.type.toLowerCase()];
-  if (!extensions || (cloud && !extensions.includes(file.name.split('.').pop()!.toLowerCase()))) return 'file_type';
+  // Self-hosted servers check only the type.
+  const type = file.type.toLowerCase();
+  if (cloud ? !type || attachmentType(file.name) !== type : ![...ATTACHMENT_TYPES.values()].includes(type)) return 'file_type';
 }
 
 export type QaProjectPerson = { id: string; name: string; avatar?: string; color?: string; jobTitle?: string; isActive: boolean; isExternal?: boolean; sortOrder?: number };
@@ -76,10 +70,10 @@ export function createQaClient(options: QaClientOptions) {
   };
   const headers = async () => {
     ensureEnabled();
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session?.access_token) throw new QaClientError('unauthorized', 401);
+    const token = await accessToken();
+    if (!token) throw new QaClientError('unauthorized', 401);
     ensureEnabled();
-    return { Authorization: `Bearer ${session.access_token}`, ...(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ? { apikey: String(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) } : {}) };
+    return { Authorization: `Bearer ${token}`, ...(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ? { apikey: String(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) } : {}) };
   };
   const checkResponse = async (response: Response) => {
     if (!response.ok) {

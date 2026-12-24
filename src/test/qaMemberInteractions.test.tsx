@@ -391,6 +391,15 @@ describe('QA detail uses shared controls with a focused next action', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'qa.back' })).toBeEnabled());
   });
 
+  it('uploads Markdown and ZIP under one type however the browser reports them', async () => {
+    const { upload } = renderDetail({});
+    fireEvent.click(screen.getByRole('button', { name: 'qa.addAttachment' }));
+    fireEvent.change(screen.getByLabelText('qa.attach'), { target: { files: [
+      new File(['# steps'], 'steps.md', { type: '' }), new File(['PK'], 'logs.zip', { type: 'application/x-zip-compressed' })] } });
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+    expect(upload.mock.calls.map(([, file]) => [file.name, file.type])).toEqual([['steps.md', 'text/markdown'], ['logs.zip', 'application/zip']]);
+  });
+
   it('submits a PASS attachment with its verification, replays the same command, and displays the file on its event', async () => {
     const target = { id: 'target-stage', environment: 'Stage', component: '', build: '1.0', required: true,
       deployedAt: issue.createdAt, deployedBy: 'dev', deploymentEvidence: '' };

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Eye, FileText, Film, Loader2, Paperclip, RotateCcw, Upload, X } from 'lucide-react';
-import { qaId, qaThrowIfAborted, qaUploadFileTypes, qaValidateUploadFile, type QaClient, type QaUploadResume } from '@/lib/qa/client';
+import { attachmentAccept, withKnownFileType } from '@/lib/attachmentFileType';
+import { qaId, qaThrowIfAborted, qaValidateUploadFile, type QaClient, type QaUploadResume } from '@/lib/qa/client';
 import { qaButton } from './QaFields';
 
 export interface QaDraftFile {
@@ -34,7 +35,7 @@ export function useQaDraftFiles() {
     files, rejected, current, clear,
     add(incoming: File[]): QaDraftFile[] {
       const failures: FileFailure[] = [], added: QaDraftFile[] = [];
-      for (const file of incoming) {
+      for (const file of incoming.map(withKnownFileType)) {
         const code = qaValidateUploadFile(file);
         if (code) { failures.push({ name: file.name, code }); continue; }
         if ([...current.current, ...added].some(item => item.file.name === file.name && item.file.size === file.size && item.file.type === file.type && item.file.lastModified === file.lastModified)) continue;
@@ -74,7 +75,7 @@ export default function QaDraftAttachments({ files, rejected, busy = false, onFi
       <h3 className="flex items-center gap-2 text-sm font-semibold"><Paperclip className="h-4 w-4 text-muted-foreground" aria-hidden="true" />{t('qa.attachments')}{files.length > 0 && <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-normal tabular-nums">{files.length}</span>}</h3>
       {onRetry && files.some(file => file.status === 'failed') && <button type="button" className={qaButton} disabled={busy} onClick={onRetry}><RotateCcw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />{t('qa.retryUpload')}</button>}
     </div>
-    <input ref={input} type="file" multiple className="hidden" accept={Object.keys(qaUploadFileTypes()).join(',')} aria-label={t('qa.attach')}
+    <input ref={input} type="file" multiple className="hidden" accept={attachmentAccept()} aria-label={t('qa.attach')}
       disabled={busy} onChange={event => { const selected = Array.from(event.currentTarget.files || []); event.currentTarget.value = ''; if (!busy) onFiles(selected); }} />
     <button type="button" disabled={busy} onClick={() => input.current?.click()}
       onDragOver={event => { event.preventDefault(); if (!busy) setDragging(true); }} onDragLeave={() => setDragging(false)}

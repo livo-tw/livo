@@ -465,6 +465,10 @@ describe('Docker QA private evidence', () => {
     await expect(service().handle({ action: 'upload_init', id: issue.id, ...upload })).rejects.toMatchObject({ code: 'qa_invalid_file' });
     expect(calls.some(c => c.method === 'POST')).toBe(false);
   });
+  it.each([['steps.md', 'text/markdown'], ['logs.zip', 'application/zip'], ['data.csv', 'text/csv'], ['clip.mov', 'video/quicktime']])('reserves %s with its exact type', async (fileName, mimeType) => {
+    await service().handle({ action: 'upload_init', id: issue.id, fileName, mimeType, size: 10 });
+    expect(calls.find(c => c.url.pathname.endsWith('/qa_uploads'))?.body).toMatchObject({ file_name: fileName, mime_type: mimeType });
+  });
   it('returns only a scoped signed upload capability with a private deterministic path', async () => {
     const upload = await service().handle({ action: 'upload_init', id: issue.id, fileName: 'proof.mp4', mimeType: 'video/mp4', size: 200 * 1024 * 1024 });
     expect(upload).toMatchObject({ provider: 'supabase', bucket: 'qa-evidence', partSize: 0, token: 'limited-capability' });

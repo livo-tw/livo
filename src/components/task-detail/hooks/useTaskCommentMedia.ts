@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { withKnownFileType } from '@/lib/attachmentFileType';
 import { randomUUID } from '@/lib/generateId';
 import { COMMENT_FILE_COUNT, CommentAttachmentError, commentFileError, type CommentMedia } from '@/lib/taskCommentAttachmentCore';
 import { taskCommentClient, uploadTaskCommentFile, type TaskCommentResume, type TaskCommentReceipt } from '@/lib/taskCommentClient';
@@ -57,7 +58,7 @@ export function useTaskCommentMedia(
     refresh,
     add(incoming:File[]){
       if(running.current||command.current)return;const failures:Rejected[]=[],added:TaskCommentDraftFile[]=[];
-      for(const file of incoming){
+      for(const file of incoming.map(withKnownFileType)){
         const error=commentFileError(file);if(error){failures.push({name:file.name,code:error});continue;}
         if([...current.current,...added].some(item=>item.file.name===file.name&&item.file.size===file.size&&item.file.type===file.type&&item.file.lastModified===file.lastModified))continue;
         if(current.current.length+added.length>=COMMENT_FILE_COUNT){errorCallback.current(new CommentAttachmentError('attachment_count'));break;}

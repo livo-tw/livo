@@ -48,6 +48,14 @@ describe('login throttle with real SQLite transactions and auth routes',()=>{
   }
 
   const pair='pair:person@example.com|203.0.113.8';
+  it('says how long a login lasts, for devices whose own clock is wrong',async()=>{
+    const signedIn=await(await login('person@example.com','correct-password')).json() as {session:Record<string,unknown>};
+    expect(signedIn.session).toMatchObject({expires_at:now/1000+3600,expires_in:3600});
+    advanceTime(50*60_000);
+    const response=await app.request(new Request('https://api.example.com/api/auth/refresh',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({refresh_token:signedIn.session.refresh_token})}),undefined,env);
+    expect(await response.json()).toMatchObject({session:{expires_at:now/1000+3600,expires_in:3600}});
+  });
   it('locks an email from one source after five failures, emits 429 there and unlocks after 15 minutes',async()=>{
     for(let i=0;i<5;i++){
       const response=await login();expect(response.status).toBe(200);

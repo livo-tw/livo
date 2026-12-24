@@ -39,6 +39,16 @@ describe('task comment draft retry and account scope',()=>{
     expect(mock.publish).not.toHaveBeenCalled();
     expect(result.current.files).toHaveLength(0);
   });
+  it('names Markdown and ZIP consistently however the browser reports them, so storage accepts the reserved type',()=>{
+    const {result}=renderHook(()=>useTaskCommentMedia('task-example','member-example',vi.fn()));
+    const picked=[new File(['# a'],'notes.md',{type:'',lastModified:5}),new File(['PK'],'Logs.ZIP',{type:'application/x-zip-compressed',lastModified:6})];
+    act(()=>result.current.add(picked));act(()=>result.current.add(picked));
+    expect(result.current.rejected).toEqual([]);
+    expect(result.current.files.map(({file})=>[file.name,file.type,file.size,file.lastModified])).toEqual([
+      ['notes.md','text/markdown',3,5],['Logs.ZIP','application/zip',2,6]]);
+    act(()=>result.current.add([new File(['MZ'],'setup.exe',{type:''})]));
+    expect(result.current.rejected).toEqual([{name:'setup.exe',code:'file_type'}]);
+  });
   it('retries a known upload failure while preserving earlier completed files',async()=>{
     let attempts=0;mock.upload.mockImplementation(async(_task,_file,resume)=>{if(++attempts===2)throw new Error('upload_failed');resume.attachment={...media,id:String(attempts)};return resume.attachment;});
     const {result}=renderHook(()=>useTaskCommentMedia('task-example','member-example',vi.fn()));

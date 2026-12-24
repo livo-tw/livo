@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { supabase, USING_MOCK_BACKEND } from '@/integrations/supabase/client';
+import { accessToken } from '@/lib/accessToken';
 import { fnUrl } from '@/lib/apiBase';
 import { logActivity } from '@/lib/activityLog';
 import { toast } from 'sonner';
@@ -130,14 +131,14 @@ const AdminBackupSection = ({
       const actor = identity.current;
       setManualBackingUp(true);
       const url = fnUrl('scheduled-backup');
-      const { data: { session } } = await supabase.auth.getSession();
+      const token = await accessToken();
       if (actor !== identity.current) return;
-      if (!session?.access_token) throw new Error(t('adminBackup.qaRestoreLogin'));
+      if (!token) throw new Error(t('adminBackup.qaRestoreLogin'));
       const resp = await fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session.access_token}`,
+          'Authorization': `Bearer ${token}`,
         },
         body: JSON.stringify({ manual: true }),
       });

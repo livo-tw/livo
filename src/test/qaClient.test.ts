@@ -230,13 +230,21 @@ describe('QA client capability and isolated demo', () => {
     vi.stubEnv('VITE_API_URL', '');
     expect(qaValidateUploadFile(new File(['video'], 'proof.webm', { type: 'video/webm' }))).toBeUndefined();
     vi.stubEnv('VITE_API_URL', 'https://api.example.test');
-    expect(qaValidateUploadFile(new File(['video'], 'proof.webm', { type: 'video/webm' }))).toBe('file_type');
+    expect(qaValidateUploadFile(new File(['video'], 'proof.webm', { type: 'video/webm' }))).toBeUndefined();
     expect(qaValidateUploadFile(new File(['image'], 'wrong.pdf', { type: 'image/png' }))).toBe('file_type');
     expect(qaValidateUploadFile(new File(['{}'], 'data.json', { type: 'application/json' }))).toBeUndefined();
     expect(qaValidateUploadFile(new File(['a'], '../proof.txt', { type: 'text/plain' }))).toBe('file_name');
     const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
     await expect(createQaClient({ enabled: () => true, context }).upload('bug1', file)).rejects.toMatchObject({ code: 'file_size' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it.each(['', 'https://api.example.test'])('accepts the same files on both backends (API %s)', api => {
+    vi.stubEnv('VITE_API_URL', api);
+    expect(qaValidateUploadFile(new File(['# a'], 'steps.md', { type: 'text/markdown' }))).toBeUndefined();
+    expect(qaValidateUploadFile(new File(['PK'], 'logs.zip', { type: 'application/zip' }))).toBeUndefined();
+    expect(qaValidateUploadFile(new File(['a,b'], 'data.csv', { type: 'text/csv' }))).toBeUndefined();
+    expect(qaValidateUploadFile(new File(['PK'], 'cases.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))).toBeUndefined();
+    expect(qaValidateUploadFile(new File(['x'], 'constructor', { type: 'constructor' }))).toBe('file_type');
   });
   it('stops multipart uploads before the next part or completion when QA is disabled', async () => {
     let enabled = true; const calls: string[] = [];

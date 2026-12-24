@@ -241,7 +241,8 @@ async function deleteIssue(c:C,issue:QaIssue):Promise<{id:string;deleted:true}> 
     env.DB.prepare(`UPDATE workspaces SET storage_used_bytes=MAX(0,storage_used_bytes-?) WHERE id=? AND ? > 0 AND ${guard}`).bind(released,ws,released,...g),
     env.DB.prepare(`DELETE FROM qa_issues WHERE workspace_id=? AND id=? AND version=? AND ${guard}`).bind(ws,id,issue.version,...g),
   ]);
-  if(results[results.length-1]?.meta.changes!==1)throw new QaError('qa_conflict',409);
+  // D1 counts the rows its triggers write as well, so a deleted bug is more than one.
+  if(!results[results.length-1]?.meta.changes)throw new QaError('qa_conflict',409);
   try {notifyChanges(env,c.executionCtx,[{table:'qa_issues',eventType:'DELETE',new:null,old:{id,workspace_id:ws,project_id:issue.projectId}}],ws);}catch{/* polling/readback still works */}
   // Stored files go after the rows; a failed cleanup leaves an unreferenced object, never a broken bug.
   const keys=[...new Set([...attachments.results,...uploads.results].map(row=>row.storage_key))];
@@ -479,7 +480,7 @@ export async function handleQa(c:C):Promise<Response> {
         AND (SELECT value FROM system_settings WHERE workspace_id=? AND key='qa_display_settings') IS ?
         ON CONFLICT(workspace_id,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
         .bind(ws,JSON.stringify(configuration),new Date().toISOString(),...live.params,ws,ws,previous?.value??null).run();
-      if(result.meta.changes!==1)throw new QaError('qa_configuration_conflict',409);
+      if(!result.meta.changes)throw new QaError('qa_configuration_conflict',409);
       return c.json(configuration);
     }
     if(action==='get_manual_state_visibility') {
@@ -494,7 +495,7 @@ export async function handleQa(c:C):Promise<Response> {
         AND EXISTS(SELECT 1 FROM system_settings WHERE workspace_id=? AND key='feature_toggles' AND json_extract(value,'$.qa')=1)
         ON CONFLICT(workspace_id,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
         .bind(ws,JSON.stringify(configuration),new Date().toISOString(),ws,auth.member.id,ws).run();
-      if(result.meta.changes!==1)throw new QaError('qa_forbidden',403);
+      if(!result.meta.changes)throw new QaError('qa_forbidden',403);
       return c.json(configuration);
     }
     if(action==='get_workflow') {
@@ -509,7 +510,7 @@ export async function handleQa(c:C):Promise<Response> {
         AND EXISTS(SELECT 1 FROM system_settings WHERE workspace_id=? AND key='feature_toggles' AND json_extract(value,'$.qa')=1)
         ON CONFLICT(workspace_id,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
         .bind(ws,JSON.stringify(workflow),new Date().toISOString(),ws,auth.member.id,ws).run();
-      if(result.meta.changes!==1)throw new QaError('qa_forbidden',403);
+      if(!result.meta.changes)throw new QaError('qa_forbidden',403);
       return c.json(workflow);
     }
     if(action==='get_field_configuration') {
@@ -526,7 +527,7 @@ export async function handleQa(c:C):Promise<Response> {
         AND (SELECT value FROM system_settings WHERE workspace_id=? AND key='qa_custom_fields') IS ?
         ON CONFLICT(workspace_id,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
         .bind(ws,JSON.stringify(configuration),new Date().toISOString(),ws,auth.member.id,ws,ws,previous?.value??null).run();
-      if(result.meta.changes!==1)throw new QaError('qa_configuration_conflict',409);
+      if(!result.meta.changes)throw new QaError('qa_configuration_conflict',409);
       return c.json(configuration);
     }
     if(action==='restore')return c.json(await restore(c,body));

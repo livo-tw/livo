@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Eye, FileText, Film, Loader2, Paperclip, RotateCcw, Upload, X } from 'lucide-react';
+import { attachmentAccept } from '@/lib/attachmentFileType';
 
 export interface CommentDraftAttachment {
   id: string;
@@ -19,7 +20,7 @@ export const commentAttachmentSize = (bytes: number) => bytes < 1024 * 1024
 
 /** Presentation only: each record provider owns validation, reservations and upload recovery. */
 export default function CommentAttachmentPicker({ files, rejected = [], busy = false, onFiles, onRemove, onRetry,
-  maxFiles = 10, accept = '.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.pdf,.txt,.log,.csv,.json',
+  maxFiles = 10, accept = attachmentAccept(),
   actions,
 }: {
   files: readonly CommentDraftAttachment[];
@@ -106,5 +107,5 @@ export default function CommentAttachmentPicker({ files, rejected = [], busy = f
   </div>;
 }
 
-const sameFile = (a: File, b: File) => a.name === b.name && a.size === b.size && a.type === b.type && a.lastModified === b.lastModified;
+const sameFile = (a: File, b: File) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
 export { CommentAttachmentPicker };

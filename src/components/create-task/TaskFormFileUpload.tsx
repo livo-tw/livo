@@ -39,7 +39,6 @@ const TaskFormFileUpload = ({ pendingFiles, fileInputRef, onFileSelect, onRemove
         ref={fileInputRef}
         type="file"
         multiple
-        accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.rar"
         onChange={onFileSelect}
         className="hidden"
       />

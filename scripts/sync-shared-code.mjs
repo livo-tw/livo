@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const SHARED = [
+  { source:'src/lib/attachmentTypes.ts', copies:['worker/src/attachmentTypes.ts',...['task-comments','qa'].flatMap(name=>[`docker/volumes/functions/${name}/attachmentTypes.ts`,`supabase/functions/${name}/attachmentTypes.ts`])] },
   { source:'src/lib/taskCommentAttachmentCore.ts', copies:['worker/src/taskCommentAttachmentCore.ts','docker/volumes/functions/task-comments/core.ts','supabase/functions/task-comments/core.ts'] },
   ...['index.ts','service.ts'].map(file=>({source:`docker/volumes/functions/task-comments/${file}`,copies:[`supabase/functions/task-comments/${file}`]})),
   { source:'docker/volumes/functions/qa-upload-cleanup/taskCommentCleanup.ts', copies:['supabase/functions/qa-upload-cleanup/taskCommentCleanup.ts'] },

@@ -5,7 +5,7 @@
 // Works for both backends (fnUrl picks the route); the in-memory demo client
 // has no backend, so calls report `demo_blocked` without a request.
 
-import { supabase } from '@/integrations/supabase/client';
+import { accessToken } from './accessToken';
 import { fnUrl, USE_CF_BACKEND } from './apiBase';
 import { IS_DEMO_PRO } from './demoMode';
 
@@ -23,12 +23,12 @@ export async function callFunction<T = Record<string, unknown>>(name: string, bo
   if (IS_DEMO_PRO || (!USE_CF_BACKEND && !SUPABASE_URL)) {
     return { ok: false, status: 0, data: { error: DEMO_BLOCKED } as T };
   }
-  const { data: { session } } = await supabase.auth.getSession();
+  const token = await accessToken();
   const resp = await fetch(fnUrl(name), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${session?.access_token || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
+      Authorization: `Bearer ${token || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
     },
     body: JSON.stringify(body),
   });

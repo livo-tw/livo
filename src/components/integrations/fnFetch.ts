@@ -3,12 +3,11 @@
 // integration cards (Email/Webhooks/API tokens) can share it without
 // touching SlackCard. Works for both CF + legacy backends via fnUrl().
 
-import { supabase } from '@/integrations/supabase/client';
+import { accessToken } from '@/lib/accessToken';
 import { fnUrl } from '@/lib/apiBase';
 
 export async function authFetch(fnName: string, init?: RequestInit): Promise<Response> {
-  const { data } = await supabase.auth.getSession();
-  const token = data?.session?.access_token ?? '';
+  const token = await accessToken();
   const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined) };
   if (token) headers.Authorization = `Bearer ${token}`;
   return fetch(fnUrl(fnName), { ...init, headers });

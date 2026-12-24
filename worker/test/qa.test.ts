@@ -9,6 +9,7 @@ import type { Env, AuthCtx } from '../src/env';
 import { createCloudQaSlackActions } from '../src/qaSlack';
 import { handleSlackLinkRpc } from '../src/slackLink';
 import { DEFAULT_QA_WORKFLOW, type QaWorkflow } from '../src/qa/workflow';
+import { defaultQaDisplaySettings } from '../src/qa/displaySettings';
 import { runQuery } from '../src/db';
 
 describe('QA D1 transaction invariants (real SQLite triggers)',()=>{
@@ -67,13 +68,16 @@ describe('QA D1 transaction invariants (real SQLite triggers)',()=>{
     expect(()=>db.prepare('INSERT INTO qa_attachments(workspace_id,id,issue_id,uploaded_by,file_name,mime_type,size,storage_key,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run('ws-a','upload-a','issue-a','member-a','a.mp4','video/mp4',70*1048576,'qa/ws-a/issue-a/upload-a','now')).toThrow('qa_storage_quota');
     expect(db.prepare('SELECT COUNT(*) AS n FROM qa_attachments').get()?.n).toBe(0);
   });
+  // D1's meta.changes: every row the statement wrote, those of its triggers included.
+  const written=()=>Number(db.prepare('SELECT total_changes() AS n').get()?.n);
+  const counted=<T>(work:()=>T):{results:T;success:true;meta:{changes:number}}=>{const before=written(),results=work();return {results,success:true,meta:{changes:written()-before}};};
   function environment(beforeRun?:(sql:string)=>void, beforeBatch?:()=>void):Env {
     const statement=(sql:string,args:unknown[]=[])=>({
       bind:(...params:unknown[])=>statement(sql,params),
       all:async()=>{beforeRun?.(sql);return {results:db.prepare(sql).all(...args as never[]),success:true};},
       first:async()=>db.prepare(sql).get(...args as never[])??null,
-      run:async()=>{beforeRun?.(sql);return {success:true,meta:{changes:Number(db.prepare(sql).run(...args as never[]).changes)}};},
-      execute:()=>({results:db.prepare(sql).all(...args as never[]),success:true}),
+      run:async()=>{beforeRun?.(sql);return {...counted(()=>db.prepare(sql).run(...args as never[])),results:[]};},
+      execute:()=>counted(()=>db.prepare(sql).all(...args as never[])),
     });
     return {DB:{prepare:(sql:string)=>statement(sql),batch:async(stmts:Array<{execute:()=>unknown}>)=>{let out:unknown[]=[];beforeBatch?.();atomic(()=>{out=stmts.map(s=>s.execute());});return out;}},
       REALTIME:{idFromName:(name:string)=>name,get:()=>({fetch:async()=>new Response('ok')})},
@@ -346,6 +350,26 @@ describe('QA D1 transaction invariants (real SQLite triggers)',()=>{
     expect(await executeQaAction(env,auth,{action:'get_workflow'})).toEqual(workflow);
     expect(await executeQaAction(env,other,{action:'get_workflow'})).toEqual(otherWorkflow);
   });
+  it.each([
+    ['save_workflow','workflow','qa_workflow',()=>customWorkflow(),()=>DEFAULT_QA_WORKFLOW,'qa_forbidden'],
+    ['save_field_configuration','configuration','qa_custom_fields',()=>fieldConfiguration,()=>({version:1,fields:[{...fieldConfiguration.fields[0],isEnabled:false}]}),'qa_configuration_conflict'],
+    ['save_display_settings','configuration','qa_display_settings',()=>({...defaultQaDisplaySettings(),showSeverity:false}),()=>defaultQaDisplaySettings(),'qa_configuration_conflict'],
+    ['save_manual_state_visibility','configuration','qa_manual_state_visibility',()=>({version:1,hiddenStates:['triaged']}),()=>({version:1,hiddenStates:[]}),'qa_forbidden'],
+  ])('%s answers with what it stored, first time and again, and says no when it stored nothing',async(action,field,key,first,second,refusal)=>{
+    db.exec("UPDATE members SET role='super_admin'");
+    const as=(ws:string):AuthCtx=>({userId:'auth-'+ws,email:ws+'@test',member:{id:'member-'+ws,role:'super_admin',email:ws+'@test',name:ws,workspaceId:'ws-'+ws}});
+    const stored=(ws:string)=>{const row=db.prepare('SELECT value FROM system_settings WHERE workspace_id=? AND key=?').get('ws-'+ws,key);return row?JSON.parse(String(row.value)):null;};
+    for(const value of [first(),second()]){
+      expect(await executeQaAction(environment(),as('a'),{action,[field]:value})).toEqual(value);
+      expect(stored('a')).toEqual(value);
+    }
+    // Another company's administrator only ever writes their own settings.
+    await executeQaAction(environment(),as('b'),{action,[field]:first(),workspaceId:'ws-a',workspace_id:'ws-a'});
+    expect(stored('a')).toEqual(second());expect(stored('b')).toEqual(first());
+    const revoked=environment(sql=>{if(sql.startsWith('INSERT INTO system_settings'))db.exec("UPDATE members SET is_active=0 WHERE workspace_id='ws-a'");});
+    await expect(executeQaAction(revoked,as('a'),{action,[field]:first()})).rejects.toThrow(refusal);
+    expect(stored('a')).toEqual(second());
+  });
   it('blocks both workflow reads and writes when QA is off while retaining saved settings',async()=>{
     const env=environment(),workflow=customWorkflow();await executeQaAction(env,auth,{action:'save_workflow',workflow});
     db.exec("UPDATE system_settings SET value='{\"qa\":false}' WHERE workspace_id='ws-a' AND key='feature_toggles'");
@@ -543,6 +567,17 @@ describe('private QA file boundaries',()=>{
     expect(()=>qaCheckSignature('video/mp4',new TextEncoder().encode('<html>payload</html>'))).toThrow();
     expect(()=>qaCheckSignature('image/png',new Uint8Array([137,80,78,71,13,10,26,10]))).not.toThrow();
     expect(()=>qaCheckSignature('text/plain',new TextEncoder().encode('<script>payload</script>'))).toThrow();
+  });
+  it('accepts Markdown and ZIP evidence by content',()=>{
+    const bytes=(value:string)=>new TextEncoder().encode(value);
+    expect(qaFileInput('steps.md','text/markdown',10).mimeType).toBe('text/markdown');
+    expect(qaFileInput('logs.zip','application/zip',10).mimeType).toBe('application/zip');
+    expect(qaFileInput('clip.mov','video/quicktime',10).mimeType).toBe('video/quicktime');
+    expect(()=>qaFileInput('repro.html','text/markdown',10)).toThrow();
+    expect(()=>qaFileInput('constructor','constructor',10)).toThrow('qa_invalid_file_type');
+    expect(()=>qaCheckSignature('text/markdown',bytes('```html\n<html></html>\n```'))).not.toThrow();
+    for(const start of ['PK\x03\x04','PK\x05\x06','PK\x07\x08'])expect(()=>qaCheckSignature('application/zip',bytes(start))).not.toThrow();
+    expect(()=>qaCheckSignature('application/zip',bytes('MZ program'))).toThrow();
   });
   it('supports bounded Range seeking and rejects multi-range/out-of-file ranges',()=>{
     expect(qaRange('bytes=10-19',100)).toEqual({offset:10,length:10});

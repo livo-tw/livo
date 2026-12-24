@@ -76,8 +76,10 @@ export interface AuthSession {
   user: AuthUser;
   access_token: string;
   refresh_token: string;
-  /** Unix seconds when access_token expires. */
+  /** Unix seconds when access_token expires, by the clock of whoever wrote it. */
   expires_at: number;
+  /** Seconds left when the server sent it. Holds on a device whose clock is wrong. */
+  expires_in?: number;
 }
 
 export interface LoginRequest { email: string; password: string }
