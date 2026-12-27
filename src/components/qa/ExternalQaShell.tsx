@@ -65,7 +65,7 @@ export default function ExternalQaShell({ profile, reload }: { profile: External
   const project: ProjectContextType = {
     allProjects: profile.projects, selectedProjectId, setSelectedProjectId: selectProject, setAllProjects: unavailable,
     selectedLineId: null, setSelectedLineId: id => { if (id !== null) unavailable(); }, productLines: [], refreshProductLines: reload,
-    createProjectInDb: unavailable, updateProjectInDb: unavailable, deleteProjectInDb: unavailable,
+    createProjectInDb: unavailable, updateProjectInDb: unavailable, forgetProject: () => undefined,
     createProductLineInDb: unavailable, updateProductLineInDb: unavailable, deleteProductLineInDb: unavailable,
   };
   const ui: UIContextType = {

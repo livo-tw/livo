@@ -936,6 +936,10 @@ export type Database = {
     }
     Functions: {
       livo_sprint_command: { Args: { p_command: Json }; Returns: Json }
+      livo_project_delete: {
+        Args: { p_project_id: string; p_expected_tasks?: number; p_expected_bugs?: number; p_detail?: string }
+        Returns: Json
+      }
       livo_set_task_reminder: {
         Args: { p_task_id: string; p_expected_version: number; p_until: string | null }
         Returns: { id: string; task_id: string; member_id: string; snoozed_until: string | null; version: number; updated_at: string }

@@ -101,6 +101,9 @@ function QaWorkspaceContent({ mine }: { mine: boolean }) {
   const [boardBusy, setBoardBusy] = useState(false);
   const busy = recordBusy || boardBusy;
   const [error, setError] = useState<unknown>(null);
+  // Somebody deleted the open bug, or its project: stop showing what is no longer there.
+  const missing = (externalRefresh.error as { status?: number } | null)?.status === 404 ? externalRefresh.error : null;
+  useEffect(() => { if (missing) { setDetail(null); setError(missing); } }, [missing, setDetail]);
   const [searchDraft, setSearchDraft] = useState('');
   const [search, setSearch] = useState('');
   // Same filters and sort as the task board; the QA server applies them per column.
@@ -225,7 +228,9 @@ function QaWorkspaceContent({ mine }: { mine: boolean }) {
     if (new URLSearchParams(window.location.search).has('qaCreate')) createFromToolbar();
     window.addEventListener('popstate', pop); window.addEventListener('livo:qa-navigation', pop);
     window.addEventListener('livo:qa-create', createFromToolbar);
-    return () => { window.removeEventListener('popstate', pop); window.removeEventListener('livo:qa-navigation', pop); window.removeEventListener('livo:qa-create', createFromToolbar); };
+    const changed = () => setBoardRevision(value => value + 1);
+    window.addEventListener('livo:qa-changed', changed);
+    return () => { window.removeEventListener('popstate', pop); window.removeEventListener('livo:qa-navigation', pop); window.removeEventListener('livo:qa-create', createFromToolbar); window.removeEventListener('livo:qa-changed', changed); };
   }, []);
   useEffect(() => {
     const controller = new AbortController(); setWorkflowError(null);

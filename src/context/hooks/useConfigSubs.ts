@@ -10,6 +10,7 @@ export interface ConfigSubsDeps {
   setTaskDependencies: React.Dispatch<React.SetStateAction<TaskDependency[]>>;
   setCustomFieldValues: React.Dispatch<React.SetStateAction<TaskCustomFieldValue[]>>;
   setAllProjects: React.Dispatch<React.SetStateAction<Project[]>>;
+  forgetProject: (projectId: string) => void;
   refreshTags: () => Promise<void>;
   refreshCustomFields: () => Promise<void>;
   refreshTaskTemplates: () => Promise<void>;
@@ -51,7 +52,11 @@ export function useConfigSubs(deps: ConfigSubsDeps) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'product_lines' }, () => {
         deps.refreshProductLines();
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, payload => {
+        // One event for the project and all that went with it: its tasks leave now, and open pages
+        // with bugs in them read again.
+        const gone = payload.eventType === 'DELETE' ? (payload.old as { id?: string }).id : undefined;
+        if (gone) { deps.forgetProject(gone); window.dispatchEvent(new Event('livo:qa-changed')); }
         debouncedRefreshTasks();
         const loadProjects = async () => {
           const { data } = await boardCollections.projects();
@@ -96,5 +101,5 @@ export function useConfigSubs(deps: ConfigSubsDeps) {
       if (refreshTasksTimerRef.current) clearTimeout(refreshTasksTimerRef.current);
       supabase.removeChannel(configChannel);
     };
-  }, [deps.refreshFeatureToggles, deps.refreshTags, deps.refreshCustomFields, deps.refreshTaskTemplates, deps.refreshSprints, deps.refreshTasks, deps.refreshUsers, deps.refreshStatuses, deps.refreshProductLines]);
+  }, [deps.refreshFeatureToggles, deps.refreshTags, deps.refreshCustomFields, deps.refreshTaskTemplates, deps.refreshSprints, deps.refreshTasks, deps.refreshUsers, deps.refreshStatuses, deps.refreshProductLines, deps.forgetProject]);
 }

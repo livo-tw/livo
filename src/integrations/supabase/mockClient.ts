@@ -765,6 +765,12 @@ export class MockSupabaseClient {
       try { return {data:planningMockRpc(db,mockActorAuthId(),fnName,_params||{}),error:null}; }
       catch(e) { return {data:null,error:{message:e instanceof TaskPlanningError?e.code:'planning_failed'}}; }
     }
+    if (fnName === 'livo_project_delete') {
+      // Loaded here because it brings the demo's bugs along.
+      const { projectDeleteMock } = await import('./projectDeleteMock');
+      try { return { data: projectDeleteMock(db, mockActorAuthId(), _params || {}), error: null }; }
+      catch (error) { return { data: null, error: { message: error instanceof Error ? error.message : 'project_delete_failed' } }; }
+    }
     switch (fnName) {
       case 'check_license':
         return {

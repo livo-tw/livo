@@ -3,8 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { boardCollections } from '@/lib/boardCollections';
 import { toast } from 'sonner';
 import i18n from '@/i18n';
-import { logActivity } from '@/lib/activityLog';
-import type { Project, ProductLine, Task } from '@/types';
+import type { Project, ProductLine } from '@/types';
 import { mapProductLine, mapProject } from '../mappers';
 
 export function useProjectState() {
@@ -91,39 +90,11 @@ export function useProjectState() {
     }
   }, []);
 
-  const createDeleteProjectInDb = useCallback(
-    (allTasks: Task[], currentMemberId: string, setAllTasks: (fn: (prev: Task[]) => Task[]) => void) =>
-      async (projectId: string) => {
-        const projectTasks = allTasks.filter(t => t.projectId === projectId);
-        const taskIds = projectTasks.map(t => t.id);
-        if (taskIds.length > 0) {
-          await supabase.from('comments').delete().in('task_id', taskIds);
-          await supabase.from('task_checks').delete().in('task_id', taskIds);
-          await supabase.from('task_todos').delete().in('task_id', taskIds);
-          await supabase.from('task_specs').delete().in('task_id', taskIds);
-          await supabase.from('task_deployments').delete().in('task_id', taskIds);
-          await supabase.from('task_attachments').delete().in('task_id', taskIds);
-          await supabase.from('task_dependencies').delete().in('task_id', taskIds);
-          await supabase.from('task_dependencies').delete().in('depends_on_task_id', taskIds);
-          await supabase.from('status_logs').delete().in('task_id', taskIds);
-          await supabase.from('tasks').delete().in('id', taskIds);
-        }
-        const { error } = await supabase.from('projects').delete().eq('id', projectId);
-        if (error) {
-          toast.error(i18n.t('project.deleteFailed') + error.message);
-        } else {
-          const deletedProject = allProjects.find(p => p.id === projectId);
-          setAllProjects(prev => prev.filter(p => p.id !== projectId));
-          setAllTasks(prev => prev.filter(t => t.projectId !== projectId));
-          if (selectedProjectId === projectId) setSelectedProjectId(null);
-          toast.success(i18n.t('project.deleted'));
-          if (currentMemberId && deletedProject) {
-            await logActivity(currentMemberId, 'delete_project', i18n.t('activity.deleteProject', { name: deletedProject.name, key: deletedProject.key }), undefined, undefined, 'project');
-          }
-        }
-      },
-    [allProjects, selectedProjectId],
-  );
+  /** The server deleted it (livo_project_delete); this page only stops showing it. */
+  const dropProject = useCallback((projectId: string) => {
+    setAllProjects(prev => prev.some(p => p.id === projectId) ? prev.filter(p => p.id !== projectId) : prev);
+    setSelectedProjectId(prev => prev === projectId ? null : prev);
+  }, []);
 
   return {
     allProjects, setAllProjects,
@@ -132,6 +103,6 @@ export function useProjectState() {
     productLines, setProductLines,
     refreshProductLines, refreshProjects,
     createProductLineInDb, updateProductLineInDb, deleteProductLineInDb,
-    createProjectInDb, updateProjectInDb, createDeleteProjectInDb,
+    createProjectInDb, updateProjectInDb, dropProject,
   };
 }

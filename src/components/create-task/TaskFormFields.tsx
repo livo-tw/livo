@@ -206,8 +206,9 @@ const TaskFormFields = ({
                     <button type="button" onClick={async () => {
                       if (!(await confirm({ description: t('taskCreate.deleteTagConfirm', { name: tag.name }), title: t('confirm.defaultTitle'), destructive: true }))) return;
                       try {
-                        await supabase.from('task_tags').delete().eq('tag_id', tag.id);
-                        await supabase.from('tags').delete().eq('id', tag.id);
+                        // The tasks lose the tag with it, in the same step.
+                        const { error } = await supabase.from('tags').delete().eq('id', tag.id);
+                        if (error) throw error;
                         await refreshTags();
                         setSelectedTagIds(prev => prev.filter(id => id !== tag.id));
                       } catch (err: any) {

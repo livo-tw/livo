@@ -10,13 +10,14 @@ import { useTaskContext } from '@/context/TaskContext';
 import { useLicense } from '@/context/LicenseContext';
 import { logActivity } from '@/lib/activityLog';
 
-import { useConfirmDialog } from '@/components/ConfirmDialog';
+import DeleteProjectDialog, { type ProjectPlace } from '@/components/project/DeleteProjectDialog';
 import StandupLaunchDialog from '@/components/StandupLaunchDialog';
 import UpgradePrompt from '@/components/UpgradePrompt';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useSidebarOrder } from '@/hooks/useSidebarOrder';
 import { sortSidebarItems } from '@/lib/sidebarOrder';
 import SidebarOrderDialog from '@/components/project/SidebarOrderDialog';
+import type { Project, Task } from '@/types';
 
 interface AppSidebarProps {
   onNavigate?: () => void;
@@ -28,7 +29,7 @@ const AppSidebar = ({ onNavigate }: AppSidebarProps) => {
   const getProjectColor = useProjectColor();
   const { permissions, currentMember, currentMemberId } = useAuthContext();
   const { approvalsEnabled, featureToggles, featureTogglesReady, setCurrentView, currentView, setShowCreateProject, setEditingProject, setSelectedTask, setStandupMode } = useUIContext();
-  const { selectedProjectId, setSelectedProjectId, selectedLineId, setSelectedLineId, allProjects, productLines, deleteProjectInDb } = useProjectContext();
+  const { selectedProjectId, setSelectedProjectId, selectedLineId, setSelectedLineId, allProjects, productLines, forgetProject } = useProjectContext();
   const { allTasks } = useTaskContext();
   const sidebarOrder = useSidebarOrder(currentMemberId ?? '');
   const orderedProductLines = useMemo(() => sortSidebarItems(productLines, sidebarOrder.lineOrder, i18n?.language, sidebarOrder.sortMode), [productLines, sidebarOrder.lineOrder, i18n?.language, sidebarOrder.sortMode]);
@@ -41,9 +42,9 @@ const AppSidebar = ({ onNavigate }: AppSidebarProps) => {
   const [showSidebarOrder, setShowSidebarOrder] = useState(false);
   const [showStandupUpgrade, setShowStandupUpgrade] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-  const { confirm, ConfirmDialog } = useConfirmDialog();
+  const [deleting, setDeleting] = useState<Project | null>(null);
 
-  useEffect(() => { setShowSidebarOrder(false); }, [currentMemberId]);
+  useEffect(() => { setShowSidebarOrder(false); setDeleting(null); }, [currentMemberId]);
 
   useEffect(() => {
     const handler = (e: PointerEvent) => {
@@ -96,19 +97,9 @@ const AppSidebar = ({ onNavigate }: AppSidebarProps) => {
     setContextMenu(null);
   };
 
-  const handleDelete = async () => {
+  const handleDelete = () => {
     if (!contextMenu) return;
-    const project = allProjects.find(p => p.id === contextMenu.projectId);
-    if (!project) return;
-    const taskCount = getProjectTaskCount(project.id);
-    const msg = taskCount > 0
-      ? t('project.deleteConfirmWithTasks', { name: project.name, count: taskCount })
-      : t('project.deleteConfirm', { name: project.name });
-    if (!(await confirm({ title: t('project.deleteTitle'), description: msg, destructive: true }))) {
-      setContextMenu(null);
-      return;
-    }
-    await deleteProjectInDb(project.id);
+    setDeleting(allProjects.find(p => p.id === contextMenu.projectId) ?? null);
     setContextMenu(null);
   };
 
@@ -122,6 +113,23 @@ const AppSidebar = ({ onNavigate }: AppSidebarProps) => {
     window.dispatchEvent(new Event('livo:qa-navigation'));
     action();
     onNavigate?.();
+  };
+  // Where the window about deleting a project sends the person to deal with what is in the way.
+  const openPlace = (place: ProjectPlace) => {
+    if (!deleting || scopeChangeBlocked()) return;
+    const projectId = deleting.id;
+    setDeleting(null);
+    nav(() => {
+      if (place === 'knowledge-base') { setSelectedLineId(null); setSelectedProjectId(projectId); }
+      setCurrentView(place);
+    });
+  };
+  const openTask = (task: Task) => { if (!scopeChangeBlocked()) { setDeleting(null); nav(() => setSelectedTask(task)); } };
+  const projectGone = (projectId: string) => {
+    setDeleting(null);
+    forgetProject(projectId);
+    // Open pages with bugs in them read again: the project's bugs went with it.
+    window.dispatchEvent(new Event('livo:qa-changed'));
   };
 
   return (
@@ -448,7 +456,9 @@ const AppSidebar = ({ onNavigate }: AppSidebarProps) => {
         </div>
       </div>
     )}
-    {ConfirmDialog}
+    {deleting && <DeleteProjectDialog project={deleting}
+      places={['knowledge-base', ...(approvalsEnabled ? ['approvals' as const] : []), ...(featureTogglesReady && featureToggles.releases ? ['releases' as const] : [])]}
+      onOpen={openPlace} onOpenTask={openTask} onDeleted={projectGone} onClose={() => setDeleting(null)} />}
     </>
   );
 };

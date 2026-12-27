@@ -15,7 +15,7 @@ type Deps = {
   users: User[];
   tags: Tag[];
   allTasks: Task[];
-  setAllTasks: (tasks: Task[]) => void;
+  setAllTasks: React.Dispatch<React.SetStateAction<Task[]>>;
   setSelectedTask: (task: Task | null) => void;
   refreshTags: () => Promise<void>;
   getFieldLocker: (fieldKey: string) => OtherViewer | undefined;
@@ -214,17 +214,17 @@ export const useTaskSidebarFields = ({
     const tag = tags.find(t => t.id === tagId);
     if (!tag) return;
     if (!(await confirm({ description: i18n.t('taskDetail.sidebar.deleteTagConfirm', { name: tag.name }), title: i18n.t('button.confirmDelete'), destructive: true }))) return;
-    const { error: err1 } = await supabase.from('task_tags').delete().eq('tag_id', tagId);
-    if (err1) { toast.error(i18n.t('taskDetail.sidebar.deleteTagRelationsFailed') + err1.message); return; }
-    const { error: err2 } = await supabase.from('tags').delete().eq('id', tagId);
-    if (err2) { toast.error(i18n.t('taskDetail.sidebar.deleteTagFailed') + err2.message); return; }
+    // The tasks lose the tag with it, in the same step.
+    const { error } = await supabase.from('tags').delete().eq('id', tagId);
+    if (error) { toast.error(i18n.t('taskDetail.sidebar.deleteTagFailed') + error.message); return; }
     await refreshTags();
-    if (task.tagIds?.includes(tagId)) {
-      const newTagIds = task.tagIds.filter(id => id !== tagId);
-      const updated = { ...task, tagIds: newTagIds.length > 0 ? newTagIds : undefined };
-      setAllTasks(prev2 => prev2.map(t => t.id === task.id ? updated : t));
-      setSelectedTask(updated);
-    }
+    const without = (current: Task): Task => {
+      if (!current.tagIds?.includes(tagId)) return current;
+      const tagIds = current.tagIds.filter(id => id !== tagId);
+      return { ...current, tagIds: tagIds.length > 0 ? tagIds : undefined };
+    };
+    setAllTasks(prev => prev.map(without));
+    if (task.tagIds?.includes(tagId)) setSelectedTask(without(task));
     logActivity(currentMemberId, 'delete_tag', i18n.t('taskDetail.sidebar.tagDeleted', { name: tag.name }), task.id, task.taskKey);
     toast.success(i18n.t('taskDetail.sidebar.tagDeleted', { name: tag.name }));
   };

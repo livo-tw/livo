@@ -13,7 +13,7 @@ import { handleSprintRpc } from './sprintLifecycle';
 
 import type { Context } from 'hono';
 import type { AppContext, Ctx, Env } from './env';
-import { DEFAULT_WORKSPACE, DEMO_BLOCKED_MESSAGE, isDemoLocked } from './env';
+import { DEFAULT_WORKSPACE, DEMO_BLOCKED_MESSAGE, isDemoLocked, isDemoMember } from './env';
 import type { ChangeEvent, RpcResponse } from './protocol';
 import { requireMember, resolveActiveMember, verifyAccessToken } from './auth';
 import { notifyChanges } from './notify';
@@ -24,6 +24,7 @@ import { knowledgeLockAllowed } from './knowledge';
 import { handleKnowledgePreferences } from './knowledgePreferences';
 import { handleSlackLinkRpc } from './slackLink';
 import { PLANNING_FNS, taskPlanningRpc, planningError } from './taskPlanning';
+import { deleteProject, ProjectDeleteError } from './projectDelete';
 
 // ─── Small helpers ────────────────────────────────────────────────────────
 
@@ -178,6 +179,19 @@ export async function handleRpc(c: Context<AppContext>, fn: string): Promise<Res
         return c.json({ data: await handleSlackLinkRpc(c.env, c.get('auth'), fn, args), error: null } satisfies RpcResponse);
       } catch (failureToSet) {
         return c.json({ data: null, error: { message: failureToSet instanceof Error ? failureToSet.message : 'slack_link_failed' } } satisfies RpcResponse, 403);
+      }
+    }
+    if (fn === 'livo_project_delete') {
+      let authed = false;
+      const failure = await requireMember(c, async () => { authed = true; });
+      if (!authed) return failure instanceof Response ? failure : c.json({ data: null, error: { message: 'project_delete_forbidden' } }, 401);
+      // The hourly reset brings the demo's projects and tasks back, but not its bugs and their files.
+      if (isDemoMember(c.env, c.get('auth'))) return c.json({ data: null, error: { code: 'demo_blocked', message: DEMO_BLOCKED_MESSAGE } } satisfies RpcResponse, 403);
+      try {
+        return c.json({ data: await deleteProject(c.env, c.executionCtx, c.get('auth'), args), error: null } satisfies RpcResponse);
+      } catch (refused) {
+        const known = refused instanceof ProjectDeleteError;
+        return c.json({ data: null, error: { message: known ? refused.message : 'project_delete_failed' } } satisfies RpcResponse, known ? refused.status : 500);
       }
     }
     if (fn === 'kb_preferences') {

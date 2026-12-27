@@ -18,6 +18,7 @@ interface RealtimeSubsDeps {
   setCustomFieldValues: React.Dispatch<React.SetStateAction<TaskCustomFieldValue[]>>;
   setTaskDependencies: React.Dispatch<React.SetStateAction<TaskDependency[]>>;
   setAllProjects: React.Dispatch<React.SetStateAction<Project[]>>;
+  forgetProject: (projectId: string) => void;
   refreshTags: () => Promise<void>;
   refreshCustomFields: () => Promise<void>;
   refreshTaskTemplates: () => Promise<void>;

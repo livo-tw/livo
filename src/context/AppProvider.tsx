@@ -40,10 +40,11 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
     [task.createCreateSubtask, project.allProjects, auth.currentMemberId, ui.requiredFields],
   );
 
-  const deleteProjectInDb = useMemo(
-    () => project.createDeleteProjectInDb(task.allTasks, auth.currentMemberId, task.setAllTasks),
-    [project.createDeleteProjectInDb, task.allTasks, auth.currentMemberId, task.setAllTasks],
-  );
+  const forgetProject = useCallback((projectId: string) => {
+    project.dropProject(projectId);
+    task.setAllTasks(prev => prev.some(t => t.projectId === projectId) ? prev.filter(t => t.projectId !== projectId) : prev);
+    ui.setSelectedTask(prev => prev?.projectId === projectId ? null : prev);
+  }, [project.dropProject, task.setAllTasks, ui.setSelectedTask]);
 
   const startSprint = useMemo(
     () => sprint.createStartSprint(task.statuses, task.allTasks, task.refreshTasks),
@@ -94,6 +95,7 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
     setCustomFieldValues: task.setCustomFieldValues,
     setTaskDependencies: task.setTaskDependencies,
     setAllProjects: project.setAllProjects,
+    forgetProject,
     refreshTags: task.refreshTags,
     refreshCustomFields: task.refreshCustomFields,
     refreshTaskTemplates: task.refreshTaskTemplates,
@@ -143,9 +145,9 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
     selectedLineId: project.selectedLineId, setSelectedLineId: project.setSelectedLineId,
     productLines: project.productLines, refreshProductLines: project.refreshProductLines,
     createProjectInDb: project.createProjectInDb, updateProjectInDb: project.updateProjectInDb,
-    deleteProjectInDb,
+    forgetProject,
     createProductLineInDb: project.createProductLineInDb, updateProductLineInDb: project.updateProductLineInDb, deleteProductLineInDb: project.deleteProductLineInDb,
-  }), [project.allProjects, project.selectedProjectId, project.selectedLineId, project.productLines, project.refreshProductLines, project.createProjectInDb, project.updateProjectInDb, deleteProjectInDb, project.createProductLineInDb, project.updateProductLineInDb, project.deleteProductLineInDb]);
+  }), [project.allProjects, project.selectedProjectId, project.selectedLineId, project.productLines, project.refreshProductLines, project.createProjectInDb, project.updateProjectInDb, forgetProject, project.createProductLineInDb, project.updateProductLineInDb, project.deleteProductLineInDb]);
 
   const taskValue = useMemo(() => ({
     allTasks: task.allTasks, setAllTasks: task.setAllTasks,

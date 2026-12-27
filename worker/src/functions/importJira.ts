@@ -640,29 +640,6 @@ export const handleImportJira = async (c: Context<AppContext>) => {
     // Without the member row every task that points at this person would fail.
     if (memberFallbackError) throw new ImportStepError('members', memberFallbackError);
 
-    // ── Insert sprints. On failure, drop the mapping AND detach the tasks that
-    //    referenced the now-missing sprints (parity with the original, which
-    //    built tasks only after a successful sprint insert). ──
-    if (sprintMap.size > 0) {
-      const sprintRows = Array.from(sprintMap.entries()).map(([name, id]) => ({
-        id,
-        name,
-        is_active: false,
-        completed_at: nowIso(),
-        completed_count: 0,
-        pending_count: 0,
-      }));
-      try {
-        await insertRows(env, 'sprints', sprintRows, ws);
-      } catch (error) {
-        console.error('Insert sprint error:', error);
-        warnings.push('sprints');
-        sprintMap.clear(); // failed sprints must not be referenced by tasks
-        for (const t of tasks) t.sprint_id = null;
-      }
-    }
-    console.log('Created sprints:', Array.from(sprintMap.keys()));
-
     console.log(`Inserting ${tasks.length} tasks, ${comments.length} comments, ${taskSpecs.length} specs`);
 
     // Insert tasks in slices of 50, then comments (100) and specs (50). Each
@@ -671,7 +648,7 @@ export const handleImportJira = async (c: Context<AppContext>) => {
     for (let i = 0; i < tasks.length; i += 50) {
       const batch = tasks.slice(i, i + 50);
       try {
-        await insertRows(env, 'tasks', batch, ws);
+        await insertRows(env, 'tasks', batch.map((t) => ({ ...t, sprint_id: null })), ws); // sprints follow below
         written.tasksInserted += batch.length;
       } catch (error) {
         console.error(`Insert tasks batch ${i} error:`, error, 'First task:', JSON.stringify(batch[0]));
@@ -754,44 +731,56 @@ export const handleImportJira = async (c: Context<AppContext>) => {
       warnings.push('departments');
     }
 
-    // Update sprint dates and counts from task data
-    // started_at = earliest created_at of tasks in this sprint
-    // completed_at = latest completed_at of tasks in this sprint
-    try {
-      const sprintStmts: D1PreparedStatement[] = [];
-      for (const sprintId of sprintMap.values()) {
-        const sprintTasks = tasks.filter((t) => t.sprint_id === sprintId);
-        const completedCount = sprintTasks.filter((t) => doneTaskIds.has(t.id)).length;
-        const pendingCount = sprintTasks.length - completedCount;
-
-        // started_at: earliest creation among tasks in this sprint (exact
-        // UTC instant when the export had a time, else the calendar date)
-        const createdDates = sprintTasks
-          .map((t) => new Date(instants.get(t.id)?.createdAt || t.created_at).getTime())
-          .filter((ts) => !isNaN(ts));
-        const minCreated = createdDates.length > 0 ? new Date(Math.min(...createdDates)) : null;
-
-        // completed_at: latest resolution among tasks in this sprint
-        const completedDates = sprintTasks
-          .filter((t) => t.completed_at)
-          .map((t) => new Date(instants.get(t.id)?.resolvedAt || (t.completed_at as string)).getTime())
-          .filter((ts) => !isNaN(ts));
-        const maxCompleted = completedDates.length > 0 ? new Date(Math.max(...completedDates)) : null;
-
-        const sets = ['completed_count = ?', 'pending_count = ?'];
-        const params: unknown[] = [completedCount, pendingCount];
-        if (maxCompleted) { sets.push('completed_at = ?'); params.push(maxCompleted.toISOString()); }
-        if (minCreated) { sets.push('started_at = ?'); params.push(minCreated.toISOString()); }
-        params.push(sprintId, ws);
-        sprintStmts.push(
-          env.DB.prepare(`UPDATE sprints SET ${sets.join(', ')} WHERE id = ? AND workspace_id = ?`).bind(...params)
+    // ── Sprints from Jira, all finished. A task can only enter the sprint that is
+    //    running, so each one runs for the length of its own batch: nobody sees it
+    //    running, and a failure leaves its tasks without a sprint, not the import
+    //    half done. ──
+    const moveToSprint = (sprintId: string, taskIds: string[]): D1PreparedStatement[] => {
+      const stmts: D1PreparedStatement[] = [];
+      for (let i = 0; i < taskIds.length; i += MAX_PARAMS - 2) { // 2 params used by sprint_id + workspace_id
+        const chunk = taskIds.slice(i, i + MAX_PARAMS - 2);
+        stmts.push(
+          env.DB
+            .prepare(`UPDATE tasks SET sprint_id = ? WHERE id IN (${chunk.map(() => '?').join(', ')}) AND workspace_id = ?`)
+            .bind(sprintId, ...chunk, ws)
         );
       }
-      if (sprintStmts.length > 0) await env.DB.batch(sprintStmts);
-    } catch (error) {
-      console.error('Update sprint stats error:', error);
-      warnings.push('sprint_stats');
+      return stmts;
+    };
+    const sprintTasks = new Map<string, TaskRow[]>();
+    for (const task of tasks) {
+      if (!task.sprint_id) continue;
+      const list = sprintTasks.get(task.sprint_id);
+      if (list) list.push(task); else sprintTasks.set(task.sprint_id, [task]);
     }
+    let sprintsCreated = 0;
+    for (const [name, id] of sprintMap) {
+      const members = sprintTasks.get(id) || [];
+      const completed = members.filter((t) => doneTaskIds.has(t.id)).length;
+      // Earliest creation and latest resolution among its tasks (exact UTC
+      // instant when the export had a time, else the calendar date).
+      const times = (of: (t: TaskRow) => string | null) =>
+        members.map((t) => new Date(of(t) || NaN).getTime()).filter((ts) => !isNaN(ts));
+      const created = times((t) => instants.get(t.id)?.createdAt || t.created_at);
+      const resolved = times((t) => (t.completed_at ? instants.get(t.id)?.resolvedAt || t.completed_at : null));
+      try {
+        await env.DB.batch([
+          ...insertStatements(env, 'sprints', [{
+            id, name, is_active: true,
+            ...(created.length > 0 ? { started_at: new Date(created.reduce((x, y) => Math.min(x, y))).toISOString() } : {}),
+          }], ws),
+          ...moveToSprint(id, members.map((t) => t.id)),
+          env.DB
+            .prepare('UPDATE sprints SET is_active = 0, completed_at = ?, completed_count = ?, pending_count = ? WHERE id = ? AND workspace_id = ?')
+            .bind(resolved.length > 0 ? new Date(resolved.reduce((x, y) => Math.max(x, y))).toISOString() : nowIso(), completed, members.length - completed, id, ws),
+        ]);
+        sprintsCreated++;
+      } catch (error) {
+        console.error('Insert sprint error:', error);
+        if (!warnings.includes('sprints')) warnings.push('sprints');
+      }
+    }
+    console.log('Created sprints:', sprintsCreated);
 
     // ── Create active sprint and assign uncompleted tasks ──
     try {
@@ -806,20 +795,7 @@ export const handleImportJira = async (c: Context<AppContext>) => {
       // Move all uncompleted tasks to the active sprint
       const uncompletedTaskIds = tasks.filter((t) => !doneTaskIds.has(t.id)).map((t) => t.id);
 
-      if (uncompletedTaskIds.length > 0) {
-        const idsPerStmt = MAX_PARAMS - 2; // 2 params used by sprint_id + workspace_id
-        const moveStmts: D1PreparedStatement[] = [];
-        for (let i = 0; i < uncompletedTaskIds.length; i += idsPerStmt) {
-          const chunk = uncompletedTaskIds.slice(i, i + idsPerStmt);
-          const placeholders = chunk.map(() => '?').join(', ');
-          moveStmts.push(
-            env.DB
-              .prepare(`UPDATE tasks SET sprint_id = ? WHERE id IN (${placeholders}) AND workspace_id = ?`)
-              .bind(activeSprintId, ...chunk, ws)
-          );
-        }
-        await env.DB.batch(moveStmts);
-      }
+      if (uncompletedTaskIds.length > 0) await env.DB.batch(moveToSprint(activeSprintId, uncompletedTaskIds));
       console.log(`Created active sprint "${activeSprintName}" with ${uncompletedTaskIds.length} uncompleted tasks`);
     } catch (error) {
       console.error('Create active sprint error:', error);
@@ -845,12 +821,11 @@ export const handleImportJira = async (c: Context<AppContext>) => {
       dryRun: false,
       stats: {
         ...stats,
-        // Actual insert results (sprintMap is cleared when its insert fails,
-        // so its size is the real created count).
+        // Actual insert results.
         tasksInserted: written.tasksInserted,
         commentsInserted: written.commentsInserted,
         specsInserted: written.specsInserted,
-        sprintsCreated: sprintMap.size,
+        sprintsCreated,
         subtasksLinked,
       },
       accounts: accountsResult,

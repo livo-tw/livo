@@ -25,7 +25,7 @@ vi.mock('@/components/qa/QaIssueDetail', () => ({
     <button onClick={() => void onRefresh()}>command done</button>
     <button onClick={onBack}>close bug</button>
   </div>,
-  QaFailure: (): null => null,
+  QaFailure: ({ error }: { error: { code: string } }) => <p role="alert">{error.code}</p>,
 }));
 vi.mock('@/components/qa/QaCreatePanel', () => ({ default: ({ onCreated }: { onCreated: (id: string) => void }) => <button onClick={() => onCreated('qa-new')}>report saved</button> }));
 vi.mock('@/components/qa/QaRecordView', () => ({ default: ({ children }: { children: React.ReactNode }) => <section>{children}</section> }));
@@ -54,5 +54,30 @@ describe('QA board after work in the bug view', () => {
     fireEvent.click(screen.getByRole('button', { name: 'close bug' }));
     await waitFor(() => expect(reloads()).toBe(3));
     expect(screen.queryByRole('button', { name: 'close bug' })).toBeNull();
+  });
+
+  it('leaves a bug that somebody deleted, alone or with its project, and reads the board again', async () => {
+    mocks.client.getWorkflow.mockResolvedValue(DEFAULT_QA_WORKFLOW);
+    mocks.client.get.mockResolvedValue(detail);
+    window.history.replaceState({}, '', '/?qa=qa-new');
+    render(<QaWorkspace />);
+    await screen.findByRole('button', { name: 'command done' });
+    mocks.client.get.mockRejectedValue(Object.assign(new Error('gone'), { code: 'qa_not_found', status: 404 }));
+    act(() => { window.dispatchEvent(new Event('livo:qa-changed')); });
+    expect((await screen.findAllByRole('alert'))[0]).toHaveTextContent('qa_not_found');
+    expect(screen.queryByRole('button', { name: 'command done' })).toBeNull();
+    expect(Number(screen.getByLabelText('board reloads').textContent)).toBeGreaterThan(0);
+  });
+  it('keeps the bug on the screen when it only cannot be read for a moment', async () => {
+    mocks.client.getWorkflow.mockResolvedValue(DEFAULT_QA_WORKFLOW);
+    mocks.client.get.mockResolvedValue(detail);
+    window.history.replaceState({}, '', '/?qa=qa-new');
+    render(<QaWorkspace />);
+    await screen.findByRole('button', { name: 'command done' });
+    mocks.client.get.mockRejectedValue(Object.assign(new Error('busy'), { code: 'http_503', status: 503 }));
+    act(() => { window.dispatchEvent(new Event('livo:qa-changed')); });
+    await waitFor(() => expect(mocks.client.get).toHaveBeenCalledTimes(2));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole('button', { name: 'command done' })).toBeInTheDocument();
   });
 });

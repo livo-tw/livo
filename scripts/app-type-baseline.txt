@@ -103,26 +103,11 @@ src/components/task-detail/hooks/useTaskAttachments.ts: TS7006: Parameter 't' im
 src/components/task-detail/hooks/useTaskComments.ts: TS6133: 'allTasks' is declared but its value is never read.
 src/components/task-detail/hooks/useTaskDetail.ts: TS2322: Type '(template: Omit<TaskTemplate, "id" | "createdAt" | "updatedAt">) => Promise<TaskTemplate>' is not assignable to type '(template: Record<string, unknown>) => Promise<void>'.
 src/components/task-detail/hooks/useTaskPresence.ts: TS2352: Conversion of type '{ presence_ref: string; }' to type 'PresencePayload' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS2345: Argument of type '(prev2: any) => any' is not assignable to parameter of type 'Task[]'.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS2345: Argument of type '(prev2: any) => any' is not assignable to parameter of type 'Task[]'.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS2345: Argument of type '(prev2: any) => any' is not assignable to parameter of type 'Task[]'.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS2345: Argument of type '(prev2: any) => any' is not assignable to parameter of type 'Task[]'.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS2345: Argument of type '(prev2: any) => any' is not assignable to parameter of type 'Task[]'.
 src/components/task-detail/hooks/useTaskSidebarFields.ts: TS2769: No overload matches this call.
 src/components/task-detail/hooks/useTaskSidebarFields.ts: TS2769: No overload matches this call.
 src/components/task-detail/hooks/useTaskSidebarFields.ts: TS2769: No overload matches this call.
 src/components/task-detail/hooks/useTaskSidebarFields.ts: TS6133: 'allTasks' is declared but its value is never read.
 src/components/task-detail/hooks/useTaskSidebarFields.ts: TS6133: 'users' is declared but its value is never read.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS7006: Parameter 'prev2' implicitly has an 'any' type.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS7006: Parameter 'prev2' implicitly has an 'any' type.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS7006: Parameter 'prev2' implicitly has an 'any' type.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS7006: Parameter 'prev2' implicitly has an 'any' type.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS7006: Parameter 'prev2' implicitly has an 'any' type.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS7006: Parameter 't' implicitly has an 'any' type.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS7006: Parameter 't' implicitly has an 'any' type.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS7006: Parameter 't' implicitly has an 'any' type.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS7006: Parameter 't' implicitly has an 'any' type.
-src/components/task-detail/hooks/useTaskSidebarFields.ts: TS7006: Parameter 't' implicitly has an 'any' type.
 src/components/ui/badges.tsx: TS6133: 'placeholder' is declared but its value is never read.
 src/components/ui/calendar.tsx: TS6133: '_props' is declared but its value is never read.
 src/components/ui/calendar.tsx: TS6133: '_props' is declared but its value is never read.
@@ -159,10 +144,9 @@ src/components/work-report/useWorkReport.ts: TS2769: No overload matches this ca
 src/components/work-report/useWorkReport.ts: TS2769: No overload matches this call.
 src/components/work-report/useWorkReport.ts: TS2769: No overload matches this call.
 src/components/work-report/useWorkReport.ts: TS2769: No overload matches this call.
-src/context/AppProvider.tsx: TS6133: 'useCallback' is declared but its value is never read.
-src/context/LicenseContext.tsx: TS2345: Argument of type '"activate_license"' is not assignable to parameter of type '"livo_sprint_command" | "livo_set_task_reminder" | "livo_set_task_deadline"'.
-src/context/LicenseContext.tsx: TS2345: Argument of type '"check_license"' is not assignable to parameter of type '"livo_sprint_command" | "livo_set_task_reminder" | "livo_set_task_deadline"'.
-src/context/LicenseContext.tsx: TS2345: Argument of type '"reset_license"' is not assignable to parameter of type '"livo_sprint_command" | "livo_set_task_reminder" | "livo_set_task_deadline"'.
+src/context/LicenseContext.tsx: TS2345: Argument of type '"activate_license"' is not assignable to parameter of type '"livo_sprint_command" | "livo_set_task_reminder" | "livo_project_delete" | "livo_set_task_deadline"'.
+src/context/LicenseContext.tsx: TS2345: Argument of type '"check_license"' is not assignable to parameter of type '"livo_sprint_command" | "livo_set_task_reminder" | "livo_project_delete" | "livo_set_task_deadline"'.
+src/context/LicenseContext.tsx: TS2345: Argument of type '"reset_license"' is not assignable to parameter of type '"livo_sprint_command" | "livo_set_task_reminder" | "livo_project_delete" | "livo_set_task_deadline"'.
 src/context/hooks/useConfigSubs.ts: TS2345: Argument of type '{ [key: string]: any; }' is not assignable to parameter of type 'CustomFieldValueRow'.
 src/context/hooks/useConfigSubs.ts: TS2345: Argument of type '{ [key: string]: any; }' is not assignable to parameter of type 'TaskDependencyRow'.
 src/context/hooks/useHighFreqSubs.ts: TS2345: Argument of type '{ [key: string]: any; }' is not assignable to parameter of type 'TaskRow'.
@@ -175,10 +159,6 @@ src/context/hooks/useHighFreqSubs.ts: TS2345: Argument of type '{ [key: string]:
 src/context/hooks/useHighFreqSubs.ts: TS2345: Argument of type '{ [key: string]: any; }' is not assignable to parameter of type '{ id: string; is_done: boolean; version: number; sort_order: number; task_id: string; text: string; }'.
 src/context/hooks/useHighFreqSubs.ts: TS7018: Object literal's property 'deployments' implicitly has an 'any[]' type.
 src/context/hooks/useInitialLoad.ts: TS7018: Object literal's property 'user' implicitly has an 'any' type.
-src/context/hooks/useProjectState.ts: TS2589: Type instantiation is excessively deep and possibly infinite.
-src/context/hooks/useProjectState.ts: TS2589: Type instantiation is excessively deep and possibly infinite.
-src/context/hooks/useProjectState.ts: TS2769: No overload matches this call.
-src/context/hooks/useProjectState.ts: TS2769: No overload matches this call.
 src/context/hooks/useSideEffects.ts: TS2339: Property 'custom_template' does not exist on type '{ completed_at: string; completed_count: number; id: string; is_active: boolean; name: string; pending_count: number; started_at: string; cancelled_count: number; history_captured_at: string; version: number; } | ... 26 more ... | { ...; }'.
 src/context/hooks/useSideEffects.ts: TS2339: Property 'custom_template' does not exist on type '{ completed_at: string; completed_count: number; id: string; is_active: boolean; name: string; pending_count: number; started_at: string; cancelled_count: number; history_captured_at: string; version: number; } | ... 26 more ... | { ...; }'.
 src/context/hooks/useSideEffects.ts: TS2339: Property 'hour' does not exist on type '{ completed_at: string; completed_count: number; id: string; is_active: boolean; name: string; pending_count: number; started_at: string; cancelled_count: number; history_captured_at: string; version: number; } | ... 26 more ... | { ...; }'.
@@ -250,7 +230,7 @@ src/lib/license.ts: TS7018: Object literal's property 'signature' implicitly has
 src/lib/license.ts: TS7018: Object literal's property 'tierCode' implicitly has an 'any' type.
 src/lib/slackNotify.ts: TS6133: 'SlackBlock' is declared but its value is never read.
 src/lib/slackNotify.ts: TS6192: All imports in import declaration are unused.
-src/lib/workspaceQuota.ts: TS2345: Argument of type '"check_license"' is not assignable to parameter of type '"livo_sprint_command" | "livo_set_task_reminder" | "livo_set_task_deadline"'.
+src/lib/workspaceQuota.ts: TS2345: Argument of type '"check_license"' is not assignable to parameter of type '"livo_sprint_command" | "livo_set_task_reminder" | "livo_project_delete" | "livo_set_task_deadline"'.
 src/pages/Index.tsx: TS2322: Type '{ onClose: () => void; }' is not assignable to type 'IntrinsicAttributes'.
 src/pages/Index.tsx: TS6133: 'isResizing' is declared but its value is never read.
 src/pages/SeedPage.tsx: TS2304: Cannot find name 'SUPABASE_URL'.

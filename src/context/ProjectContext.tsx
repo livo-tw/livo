@@ -16,7 +16,8 @@ export interface ProjectContextType {
   /** Resolves to the error message on failure, null on success. */
   createProjectInDb: (project: Project) => Promise<string | null>;
   updateProjectInDb: (projectId: string, updates: Partial<Project>) => Promise<void>;
-  deleteProjectInDb: (projectId: string) => Promise<void>;
+  /** Takes a deleted project and its tasks off the screen. */
+  forgetProject: (projectId: string) => void;
   createProductLineInDb: (line: ProductLine) => Promise<void>;
   updateProductLineInDb: (lineId: string, updates: Partial<ProductLine>) => Promise<void>;
   deleteProductLineInDb: (lineId: string) => Promise<boolean>;

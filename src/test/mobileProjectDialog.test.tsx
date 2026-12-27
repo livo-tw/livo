@@ -19,7 +19,7 @@ type UiState = {
 const state = vi.hoisted(() => ({
   ui: {} as UiState,
   navigated: vi.fn(), create: vi.fn(async (): Promise<string | null> => null), update: vi.fn(async (): Promise<void> => {}),
-  deleted: vi.fn(async (): Promise<void> => {}), acquire: vi.fn(), release: vi.fn(), track: vi.fn(),
+  rpc: vi.fn(async (_name: string, _params: Record<string, unknown>) => ({ data: { deleted: false, missing: false, tasks: 2, bugs: 0, pages: 0, hidden_pages: 0, releases: 0, approvals: 0, moved_approvals: 0, too_large: false }, error: null as null })), forget: vi.fn(), acquire: vi.fn(), release: vi.fn(), track: vi.fn(),
   projects: [{ id: 'example-project', lineId: 'example-line', name: 'Example project', key: 'EX', color: '#0065FF', isArchived: false }] as Project[],
   lines: [{ id: 'example-line', name: 'Example product line', icon: '', color: '#0065FF', sortOrder: 0 }] as ProductLine[],
 }));
@@ -31,7 +31,7 @@ vi.mock('@/context/AuthContext', () => ({ useAuthContext: () => ({ currentMember
   permissions: { canEditProject: true, canDeleteProject: true, canViewMemberList: false, canManageMembers: false } }) }));
 vi.mock('@/context/ProjectContext', () => ({ useProjectContext: () => ({ allProjects: state.projects, productLines: state.lines,
   selectedProjectId: null as string | null, selectedLineId: null as string | null, setSelectedProjectId: vi.fn(), setSelectedLineId: vi.fn(),
-  createProjectInDb: state.create, updateProjectInDb: state.update, deleteProjectInDb: state.deleted }) }));
+  createProjectInDb: state.create, updateProjectInDb: state.update, forgetProject: state.forget }) }));
 vi.mock('@/context/TaskContext', () => ({ useTaskContext: () => ({ allTasks: [] as Task[] }) }));
 vi.mock('@/context/LicenseContext', () => ({ useLicense: () => ({ hasFeature: () => true }) }));
 vi.mock('@/hooks/useProjectScope', () => ({ scopeChangeBlocked: () => false, sidebarEntry: () => 'scope', viewAfterScopeChange: () => 'board' }));
@@ -39,6 +39,7 @@ vi.mock('@/hooks/usePresenceLock', () => ({ usePresenceLock: () => ({ viewers: [
   isLockedBy: (): string | null => null, acquireLock: state.acquire, releaseLock: state.release }) }));
 vi.mock('@/components/StandupLaunchDialog', () => ({ default: (): null => null }));
 vi.mock('@/components/UpgradePrompt', () => ({ default: (): null => null }));
+vi.mock('@/integrations/supabase/client', () => ({ supabase: { rpc: state.rpc }, USING_MOCK_BACKEND: false }));
 vi.mock('@/lib/activityLog', () => ({ logActivity: vi.fn() }));
 
 import AppSidebar from '@/components/AppSidebar';
@@ -103,7 +104,9 @@ describe('mobile project dialogs', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(screen.getByRole('dialog', { name: 'Example sidebar' })).toBeInTheDocument();
     expect(state.navigated).not.toHaveBeenCalled();
-    expect(state.deleted).not.toHaveBeenCalled();
+    // It only asked what is in the project.
+    expect(state.rpc.mock.calls).toEqual([['livo_project_delete', { p_project_id: 'example-project' }]]);
+    expect(state.forget).not.toHaveBeenCalled();
   });
 });
 
