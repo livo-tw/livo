@@ -1,3 +1,4 @@
+import { keepCardFocus } from '@/components/ui/card-backdrop';
 import { fetchBoardRows } from '@/lib/boardQueries';
 import { fromTable } from '@/lib/supabaseQuery';
 // 時間追蹤 tab (task detail).
@@ -558,10 +559,9 @@ const TaskTimeTab = ({ detail }: Props) => {
 
       {/* ── Optional note dialog after stopping the timer ── */}
       {noteDialogEntryId && createPortal(
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50" onClick={() => void saveStopNote()}>
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50" onMouseDown={keepCardFocus}>
           <div role="dialog" aria-modal="true"
-            className="bg-card rounded-xl shadow-xl border border-border p-5 w-full max-w-sm mx-4 animate-in fade-in zoom-in-95 duration-150"
-            onClick={ev => ev.stopPropagation()}>
+            className="bg-card rounded-xl shadow-xl border border-border p-5 w-full max-w-sm mx-4 animate-in fade-in zoom-in-95 duration-150">
             <h3 className="text-base font-bold text-foreground mb-3">{t('taskDetail.time.noteDialogTitle')}</h3>
             <input
               type="text"

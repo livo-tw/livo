@@ -56,6 +56,14 @@ describe('QA board touch interaction', () => {
   const title = () => screen.getByText(current.title);
   const overlayVisible = () => screen.queryAllByText(current.title).length === 2;
 
+  it('lets vertical wheel input reach the outer board at a column boundary', async () => {
+    await mount();
+    const column = title().closest('.overflow-y-auto');
+    expect(column).toHaveClass('overscroll-y-auto');
+    expect(column?.className).not.toMatch(/overscroll(?:-y)?-(?:contain|none)/);
+    expect(column?.closest('.overflow-x-auto')).toHaveClass('overscroll-x-contain');
+  });
+
   it.each([1, 4, 7])('does not capture a slow vertical card swipe of %s px after 700 ms', async (distance) => {
     await mount(); const text = title(); start(text);
     expect(move(text, 350, 100 + distance)).toBe(true);

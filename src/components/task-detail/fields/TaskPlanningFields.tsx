@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Task } from '@/types';
 import { Button } from '@/components/ui/button';
+import { keepCardFocus } from '@/components/ui/card-backdrop';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import DatePickerField from './DatePickerField';
 import { deadlineReasonRequired, type DeadlineState, type DueDateKind } from '@/lib/taskPlanning/core';
@@ -68,7 +69,7 @@ export default function TaskPlanningFields({ task, memberId, users, onSaved }: P
       <button type="button" onClick={() => void openHistory()} className="underline">{t('taskPlanning.history')}</button>
     </div>
     <Dialog open={draft?.scope === scope} onOpenChange={open => { if (!open && !saving) setDraft(null); }}>
-      <DialogContent><DialogHeader><DialogTitle>{t('taskPlanning.editDeadline')}</DialogTitle><DialogDescription>{t('taskPlanning.deadlineDescription')}</DialogDescription></DialogHeader>
+      <DialogContent onOverlayMouseDown={keepCardFocus} onPointerDownOutside={event => event.preventDefault()}><DialogHeader><DialogTitle>{t('taskPlanning.editDeadline')}</DialogTitle><DialogDescription>{t('taskPlanning.deadlineDescription')}</DialogDescription></DialogHeader>
         {draft?.scope === scope && <form onSubmit={event => { event.preventDefault(); void saveDeadline(); }} className="space-y-3">
           <label className="block">{t('taskPlanning.date')}<input type="date" value={draft.date || ''} min={task.startedAt?.slice(0, 10)} disabled={saving} onChange={event => setDraft({ ...draft, date: event.target.value || null, kind: event.target.value ? draft.kind : null })} className="block w-full rounded border bg-background p-2" /></label>
           <label className="block">{t('taskPlanning.kind')}<select value={draft.kind || ''} disabled={saving || !draft.date} onChange={event => setDraft({ ...draft, kind: event.target.value as DueDateKind || null })} className="block w-full rounded border bg-background p-2">

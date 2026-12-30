@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { CustomField, ProductLine, Project, Status, Task, User } from '@/types';
 
 const state = vi.hoisted(() => ({
-  showCreateTask: true, setShowCreateTask: vi.fn(), setSelectedTask: vi.fn(),
+  mobile: true, showCreateTask: true, setShowCreateTask: vi.fn(), setSelectedTask: vi.fn(),
   selectedTask: { id: 'example-task', title: 'Example task' } as Task,
   projects: [{ id: 'example-project', name: 'Example project', key: 'EX', lineId: 'example-line', color: '#0065FF', isArchived: false }] as Project[],
   lines: [{ id: 'example-line', name: 'Example line', color: '#0065FF', icon: '', sortOrder: 0 }] as ProductLine[],
@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
-vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => true }));
+vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => state.mobile }));
 vi.mock('@/hooks/use-media-query', () => ({ useMediaQuery: () => true }));
 vi.mock('@/lib/demoMode', () => ({ IS_DEMO_PRO: false, exitDemoMode: vi.fn() }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -61,7 +61,7 @@ async function dismissCalendar() {
   await waitFor(() => expect(screen.queryByRole('grid')).not.toBeInTheDocument());
 }
 
-beforeEach(() => { vi.clearAllMocks(); state.showCreateTask = true; });
+beforeEach(() => { vi.clearAllMocks(); state.showCreateTask = true; state.mobile = true; });
 afterEach(cleanup);
 
 describe('task modal Escape boundaries', () => {
@@ -102,5 +102,28 @@ describe('task modal Escape boundaries', () => {
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Example handled field' }), { key: 'Escape' });
     expect(state.setShowCreateTask).not.toHaveBeenCalled();
     expect(state.setSelectedTask).not.toHaveBeenCalled();
+  });
+});
+
+describe('desktop task card backdrop', () => {
+  it.each(['create', 'detail'] as const)('keeps the %s card open with or without a draft', kind => {
+    state.mobile = false;
+    render(kind === 'create' ? <CreateTaskModal /> : <TaskDetailModal />);
+    const backdrop = screen.getByRole('dialog');
+    const field = kind === 'create' ? screen.getByPlaceholderText('taskCreate.titlePlaceholder') : screen.getByLabelText('Example handled field');
+    for (const value of ['', 'Unsaved task text. '.repeat(8)]) {
+      field.focus();
+      fireEvent.change(field, { target: { value } });
+      // Releasing outside a descendant also targets the common ancestor for click.
+      fireEvent.mouseDown(field);
+      fireEvent.mouseUp(backdrop);
+      fireEvent.click(backdrop);
+      expect(fireEvent.mouseDown(backdrop)).toBe(false);
+      fireEvent.click(backdrop);
+      expect(field).toHaveValue(value);
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      expect(state.setShowCreateTask).not.toHaveBeenCalled();
+      expect(state.setSelectedTask).not.toHaveBeenCalled();
+    }
   });
 });

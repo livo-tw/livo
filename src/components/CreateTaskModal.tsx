@@ -1,3 +1,4 @@
+import { keepCardFocus } from '@/components/ui/card-backdrop';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { useState, useEffect, useMemo } from 'react';
 import { X, FileText, FileInput, ChevronRight, BookOpen, StickyNote } from 'lucide-react';
@@ -166,12 +167,11 @@ const CreateTaskModal = () => {
           // separate layer. Let them handle Escape before the task dialog.
           if (e.key === 'Escape' && !e.defaultPrevented && e.currentTarget.contains(e.target as Node)) void requestClose();
         }}
-        onClick={() => { if (!isMobile) void requestClose(); }}
+        onMouseDown={keepCardFocus}
       >
         <div
           className={`bg-card shadow-xl border border-border flex flex-col ${isMobile ? 'w-full h-full' : 'rounded-lg max-h-[90vh]'}`}
           style={isMobile ? {} : { width: 'min(1280px, calc(100vw - 32px))' }}
-          onClick={e => e.stopPropagation()}
         >
           {/* Header */}
           <div className="px-4 md:px-6 pt-4 md:pt-5 pb-3 border-b border-border flex items-center justify-between flex-shrink-0">

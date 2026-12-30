@@ -1,6 +1,6 @@
 import { sprintSummary } from '@/lib/sprintLifecycle';
 import { sprintBacklogTaskIds } from '@/lib/sprintBacklog';
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from 'i18next';
 import { useUIContext } from '@/context/UIContext';
@@ -9,7 +9,7 @@ import { useMemberContext } from '@/context/MemberContext';
 import { useSprintContext } from '@/context/SprintContext';
 import { useProjectContext } from '@/context/ProjectContext';
 import { useProjectScope, useScopedProjectFilter } from '@/hooks/useProjectScope';
-import { toast } from 'sonner';
+import { useSprintMembership } from '@/hooks/useSprintMembership';
 import { SprintCompleteModal, SprintStartModal } from '@/components/board/SprintModals';
 import { useSprintFlow } from '@/hooks/useSprintFlow';
 import { priorityConfig } from '@/components/ui/badges';
@@ -37,8 +37,8 @@ function DroppableZone({ id, children, isOver }: { id: string; children: React.R
 }
 
 /* ── Draggable task row ── */
-function DraggableTaskRow({ task, children }: { task: Task; children: React.ReactNode }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: task.id });
+function DraggableTaskRow({ task, disabled, children }: { task: Task; disabled: boolean; children: React.ReactNode }) {
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: task.id, disabled });
   return (
     <div ref={setNodeRef} {...listeners} {...attributes} data-drag-surface className={`select-none ${isDragging ? 'opacity-30' : ''}`}
       style={{ touchAction: 'pan-x pan-y', WebkitTouchCallout: 'none' }}>
@@ -108,7 +108,7 @@ function TaskRow({
 const BacklogView = () => {
   const { t } = useTranslation();
   const { setSelectedTask } = useUIContext();
-  const { allTasks, setAllTasks, statuses, updateTaskInDb } = useTaskContext();
+  const { allTasks, statuses } = useTaskContext();
   const { users } = useMemberContext();
   const { sprintActive, currentSprint, getDefaultSprintName } = useSprintContext();
   const { selectedProjectId, allProjects } = useProjectContext();
@@ -119,6 +119,7 @@ const BacklogView = () => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   // Completing and starting a sprint, shared with the board and the stand-up.
   const sprintFlow = useSprintFlow();
+  const { move, moving } = useSprintMembership();
   const [activeId, setActiveId] = useState<string | null>(null);
 
   // Filters: the same state and chips as the board (useBoardFilters, BoardFilterChips).
@@ -170,49 +171,32 @@ const BacklogView = () => {
     });
   }, []);
 
-  const moveToSprint = useCallback(async (taskIds: string[]) => {
-    if (!currentSprint) return;
-    try {
-      const updates = { sprintId: currentSprint.id };
-      setAllTasks(prev => prev.map(t => taskIds.includes(t.id) ? { ...t, ...updates } : t));
-      for (const id of taskIds) {
-        await updateTaskInDb(id, { sprint_id: currentSprint.id } as any);
-      }
-      setSelectedIds(new Set());
-    } catch (err) {
-      console.error('[LIVO] BacklogView moveToSprint:', err);
-      toast.error(t('error.updateFailed'));
-    }
-  }, [currentSprint, setAllTasks, updateTaskInDb]);
-
-  const moveToBacklog = useCallback(async (taskIds: string[]) => {
-    try {
-      setAllTasks(prev => prev.map(t => taskIds.includes(t.id) ? { ...t, sprintId: undefined } : t));
-      for (const id of taskIds) {
-        await updateTaskInDb(id, { sprint_id: null } as any);
-      }
-      setSelectedIds(new Set());
-    } catch (err) {
-      console.error('[LIVO] BacklogView moveToBacklog:', err);
-      toast.error(t('error.updateFailed'));
-    }
-  }, [setAllTasks, updateTaskInDb]);
+  // Ticks stay when something was not saved, to try again.
+  const moveTo = useCallback(async (taskIds: string[], sprintId: string | null) => {
+    const saved = await move(taskIds, sprintId);
+    if (saved.size) setSelectedIds(prev => new Set([...prev].filter(id => !saved.has(id))));
+  }, [move]);
+  const moveToSprint = useCallback((taskIds: string[]) => { if (currentSprint) void moveTo(taskIds, currentSprint.id); }, [currentSprint, moveTo]);
+  const moveToBacklog = useCallback((taskIds: string[]) => { void moveTo(taskIds, null); }, [moveTo]);
 
   /* ── dnd-kit ── */
   const sensors = useBoardSensors(undefined, { touchDrag: 'card' });
 
   const activeTask = activeId ? allTasks.find(t => t.id === activeId) ?? null : null;
 
-  const handleDragStart = useCallback((e: DragStartEvent) => setActiveId(e.active.id as string), []);
-  const handleDragEnd = useCallback((e: DragEndEvent) => {
+  const dragSprint = useRef<string>();
+  const handleDragStart = useCallback((e: DragStartEvent) => {
+    dragSprint.current = currentSprint?.id;
+    setActiveId(e.active.id as string);
+  }, [currentSprint]);
+  const handleDragEnd = useCallback(({ active, over }: DragEndEvent) => {
     setActiveId(null);
-    const { active, over } = e;
-    if (!over) return;
-    const taskId = active.id as string;
-    const zone = over.id as string;
-    if (zone === 'sprint-zone') moveToSprint([taskId]);
-    else if (zone === 'backlog-zone') moveToBacklog([taskId]);
-  }, [moveToSprint, moveToBacklog]);
+    if (!over || !currentSprint || dragSprint.current !== currentSprint.id) return;
+    const task = allTasks.find(item => item.id === active.id);
+    if (!task) return;
+    if (over.id === 'sprint-zone' && !task.sprintId) moveToSprint([task.id]);
+    else if (over.id === 'backlog-zone' && task.sprintId === currentSprint.id) moveToBacklog([task.id]);
+  }, [allTasks, currentSprint, moveToSprint, moveToBacklog]);
   const handleDragCancel = useCallback(() => setActiveId(null), []);
 
   /* ── Sprint actions ── */
@@ -277,6 +261,7 @@ const BacklogView = () => {
           {selectedInBacklog.length > 0 && currentSprint && (
             <button
               onClick={() => moveToSprint(selectedInBacklog)}
+              disabled={moving || activeId !== null}
               className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
             >
               <ArrowUp size={12} /> {t('backlog.batchMoveToSprint')}
@@ -285,6 +270,7 @@ const BacklogView = () => {
           {selectedInSprint.length > 0 && (
             <button
               onClick={() => moveToBacklog(selectedInSprint)}
+              disabled={moving || activeId !== null}
               className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-muted-foreground/20 text-foreground hover:bg-muted-foreground/30 transition-colors"
             >
               <ArrowDown size={12} /> {t('backlog.batchMoveToBacklog')}
@@ -333,7 +319,7 @@ const BacklogView = () => {
                   <div className="px-4 py-6 text-center text-sm text-muted-foreground">{t('backlog.sprintEmpty')}</div>
                 ) : (
                   sprintTasks.map(task => (
-                    <DraggableTaskRow key={task.id} task={task}>
+                    <DraggableTaskRow key={task.id} task={task} disabled={moving}>
                       <TaskRow
                         task={task}
                         statuses={statuses}
@@ -343,6 +329,7 @@ const BacklogView = () => {
                         onClickTask={setSelectedTask}
                         actionButton={
                           <button
+                            disabled={moving || activeId !== null}
                             onClick={() => moveToBacklog([task.id])}
                             className="text-[11px] px-2 py-0.5 rounded bg-muted text-muted-foreground hover:bg-muted-foreground/20 hover:text-foreground transition-colors"
                           >
@@ -377,7 +364,7 @@ const BacklogView = () => {
                   <div className="px-4 py-6 text-center text-sm text-muted-foreground">{t('backlog.backlogEmpty')}</div>
                 ) : (
                   backlogTasks.map(task => (
-                    <DraggableTaskRow key={task.id} task={task}>
+                    <DraggableTaskRow key={task.id} task={task} disabled={moving}>
                       <TaskRow
                         task={task}
                         statuses={statuses}
@@ -388,6 +375,7 @@ const BacklogView = () => {
                         actionButton={
                           currentSprint ? (
                             <button
+                              disabled={moving || activeId !== null}
                               onClick={() => moveToSprint([task.id])}
                               className="text-[11px] px-2 py-0.5 rounded bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
                             >

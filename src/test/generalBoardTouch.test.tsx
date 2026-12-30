@@ -100,6 +100,14 @@ describe('general task board touch interaction', () => {
     await act(async () => { end(target, x); });
   };
 
+  it('lets vertical wheel input reach the outer board at a column boundary', async () => {
+    await mount();
+    const column = title().closest('.overflow-y-auto');
+    expect(column).toHaveClass('overscroll-y-auto');
+    expect(column?.className).not.toMatch(/overscroll(?:-y)?-(?:contain|none)/);
+    expect(column?.closest('.overflow-x-auto')).toHaveClass('overscroll-x-contain');
+  });
+
   it('keeps the deadline and relative badge in sync across local midnight', () => {
     vi.setSystemTime(new Date(2026, 11, 13, 23, 59, 59));
     state.tasks = [{ ...task, dueDate: '2026-12-13' }];

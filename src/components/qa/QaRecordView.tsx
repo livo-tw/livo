@@ -1,3 +1,4 @@
+import { keepCardFocus } from '@/components/ui/card-backdrop';
 import { Link2, X } from 'lucide-react';
 import { useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -42,7 +43,7 @@ export default function QaRecordView({ title, creating = false, busy, suspended 
     className={suspended ? 'hidden' : mode === 'page' ? 'flex min-h-0 w-full flex-1 flex-col bg-card' : mode === 'side' ? 'fixed bottom-0 right-0 z-50 flex w-[min(960px,100vw)] flex-col border-l border-border bg-card shadow-xl' : 'fixed inset-0 z-50 flex items-start justify-center bg-black/50 md:pt-6'}
     style={mode === 'page' ? undefined : { top: `calc(var(--livo-viewport-top, 0px) + ${top}px)`, height: `calc(var(--livo-viewport-height, 100dvh) - ${top}px)`, bottom: 'auto' }}
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && (event.target as HTMLElement).closest('[role="dialog"]') === event.currentTarget && !(event.target as HTMLElement).closest('[data-radix-popper-content-wrapper], [role="listbox"]')) { event.preventDefault(); close(); } }}
-    onClick={event => { if (!isMobile && mode === 'modal' && event.target === event.currentTarget) close(); }}>
+    onMouseDown={mode === 'modal' ? keepCardFocus : undefined}>
     <div className={`flex min-h-0 flex-col bg-card ${mode === 'modal' ? 'h-full w-full shadow-xl md:rounded-lg' : 'flex-1'}`}
       style={mode === 'modal' && !isMobile ? { width: 'min(1280px, calc(100vw - 32px))', height: `calc(var(--livo-viewport-height, 100dvh) - 48px - ${top}px)` } : undefined}>
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 py-3 sm:px-4" style={isMobile ? { paddingTop: 'max(12px, env(safe-area-inset-top))' } : undefined}>

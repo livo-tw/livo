@@ -12,6 +12,7 @@ import { useQaNavigationGuard } from '@/hooks/useQaNavigationGuard';
 import { useProjectColor } from '@/hooks/useProjectColor';
 import { useDeploymentEnvironments } from '@/context/DeploymentEnvironmentContext';
 import { ArrowLeft, Bug, RefreshCw, MessageSquare, History, FileText, ClipboardCheck, ExternalLink, MoreHorizontal, Trash2 } from 'lucide-react';
+import { keepCardFocus } from '@/components/ui/card-backdrop';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import UserSelect from '@/components/UserSelect';
@@ -623,7 +624,7 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
       </form>
     )}
     <Dialog open={!!action} onOpenChange={open => { if (!open && !busy) cancelAction(); }}>
-      <DialogContent aria-describedby={undefined} className="flex max-h-[calc(100dvh-24px)] w-[calc(100%-24px)] max-w-4xl flex-col overflow-hidden p-4 sm:p-6" onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }} onCloseAutoFocus={event => { if (focusOwnerAfterClose.current) { event.preventDefault(); focusOwnerAfterClose.current = false; focusOwners(); } }}>
+      <DialogContent aria-describedby={undefined} className="flex max-h-[calc(100dvh-24px)] w-[calc(100%-24px)] max-w-4xl flex-col overflow-hidden p-4 sm:p-6" onOverlayMouseDown={keepCardFocus} onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }} onCloseAutoFocus={event => { if (focusOwnerAfterClose.current) { event.preventDefault(); focusOwnerAfterClose.current = false; focusOwners(); } }}>
         <DialogHeader><DialogTitle>{action ? t(`qa.${actionLabels[action]}`) : ''}</DialogTitle></DialogHeader>
         {error !== null && <div className="space-y-2"><QaFailure error={error} /><button className={qaButton} disabled={busy} onClick={() => void refresh()}>{t('qa.refresh')}</button></div>}
         {commandRetryNotice}
@@ -655,7 +656,7 @@ export default function QaIssueDetail({ detail, client, actor: baseActor, workfl
       </DialogContent>
     </Dialog>
     <Dialog open={handoffOpen} onOpenChange={open => { if (!busy) setHandoffOpen(open); }}>
-      <DialogContent aria-describedby={undefined} className="max-h-[90vh] overflow-y-auto" onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
+      <DialogContent aria-describedby={undefined} className="max-h-[90vh] overflow-y-auto" onOverlayMouseDown={keepCardFocus} onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
         <DialogHeader><DialogTitle>{t('qaHandoff.title')}</DialogTitle></DialogHeader>
         {error !== null && <QaFailure error={error} />}
         {commandRetryNotice}

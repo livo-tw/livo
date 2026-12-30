@@ -510,7 +510,7 @@ const BoardView = () => {
                             <span className="text-sm font-semibold text-foreground truncate">{status.name}</span>
                             <span className="text-xs text-muted-foreground ml-auto">{statusTasks.length}</span>
                           </div>
-                          <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-auto md:overscroll-y-contain p-2 space-y-2">
+                          <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-auto p-2 space-y-2">
                             {statusTasks.map(task => (
                               <DraggableCard key={task.id} task={task} fields={cardFields} subtaskMode={shownSubtaskMode} customCardFields={customCardFields} />
                             ))}

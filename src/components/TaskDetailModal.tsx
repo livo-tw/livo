@@ -1,3 +1,4 @@
+import { keepCardFocus } from '@/components/ui/card-backdrop';
 import { useUIContext } from '@/context/UIContext';
 import TaskDetailContent from '@/components/TaskDetailContent';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -34,7 +35,7 @@ const TaskDetailModal = () => {
         // A portaled picker owns its Escape; a child may also handle it first.
         if (e.key === 'Escape' && !e.defaultPrevented && e.currentTarget.contains(e.target as Node)) setSelectedTask(null);
       }}
-      onClick={e => { if (!isMobile && e.target === e.currentTarget) setSelectedTask(null); }}
+      onMouseDown={keepCardFocus}
     >
       <div
         className={`bg-card shadow-xl flex flex-col min-h-0 ${
@@ -43,7 +44,6 @@ const TaskDetailModal = () => {
             : 'rounded-lg'
         }`}
         style={isMobile ? {} : { width: 'min(1280px, calc(100vw - 32px))', height: `calc(var(--livo-viewport-height, 100dvh) - 48px - ${topOffset}px)`, overflow: 'hidden' }}
-        onClick={e => e.stopPropagation()}
       >
         <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
           <TaskDetailContent onClose={() => setSelectedTask(null)} />

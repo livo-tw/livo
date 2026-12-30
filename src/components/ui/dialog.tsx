@@ -29,10 +29,12 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
->(({ className, children, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
+    onOverlayMouseDown?: React.MouseEventHandler<HTMLDivElement>;
+  }
+>(({ className, children, onOverlayMouseDown, ...props }, ref) => (
   <DialogPortal>
-    <DialogOverlay />
+    <DialogOverlay onMouseDown={onOverlayMouseDown} />
     <DialogPrimitive.Content
       ref={ref}
       className={cn(

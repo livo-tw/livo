@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const viewport = vi.hoisted(() => ({ mobile: false }));
@@ -44,5 +44,27 @@ describe('a bug dialog under a task', () => {
     rerender(<QaRecordView title="Checkout fails" busy={false} onClose={vi.fn()}><input aria-label="note" defaultValue="" /></QaRecordView>);
     expect(screen.getByRole('dialog', { name: 'Checkout fails' })).toBeTruthy();
     expect((screen.getByLabelText('note') as HTMLInputElement).value).toBe('half-written comment');
+  });
+});
+
+describe('QA card backdrop', () => {
+  it.each([true, false])('keeps the same field mounted until an explicit close (creating: %s)', creating => {
+    const onClose = vi.fn();
+    render(<QaRecordView title="Test report" creating={creating} busy={false} onClose={onClose}><textarea aria-label="Draft" /></QaRecordView>);
+    const backdrop = screen.getByRole('dialog');
+    const draft = screen.getByLabelText('Draft');
+    fireEvent.click(backdrop);
+    const text = 'Unsent report details. '.repeat(64);
+    fireEvent.change(draft, { target: { value: text } });
+    expect(fireEvent.mouseDown(draft)).toBe(true);
+    fireEvent.mouseUp(backdrop);
+    fireEvent.click(backdrop);
+    expect(fireEvent.mouseDown(backdrop)).toBe(false);
+    fireEvent.click(backdrop);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Draft')).toBe(draft);
+    expect(draft).toHaveValue(text);
+    fireEvent.click(screen.getByRole('button', { name: 'common.close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

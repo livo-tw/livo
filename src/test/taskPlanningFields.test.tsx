@@ -16,6 +16,21 @@ beforeEach(() => { vi.clearAllMocks(); api.get.mockResolvedValue(null); api.hist
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('task deadline controls', () => {
+  it('keeps the deadline reason until explicit cancellation without saving', async () => {
+    render(<TaskPlanningFields task={task} memberId="me" users={[]} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByText('Pick later date'));
+    const reason = screen.getByLabelText('taskPlanning.reasonRequired');
+    const draft = 'Still checking the deadline. '.repeat(32);
+    fireEvent.change(reason, { target: { value: draft } });
+    // Radix attaches its outside pointer listener on the next turn.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    fireEvent.pointerDown(document.body);
+    expect(screen.getByLabelText('taskPlanning.reasonRequired')).toHaveValue(draft);
+    fireEvent.click(screen.getByText('common.cancel'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(api.deadline).not.toHaveBeenCalled();
+  });
+
   it('requires a postponement reason even after a downgrade and retains the displayed revision on conflict', async () => {
     api.deadline.mockRejectedValue(new TaskPlanningError('planning_conflict'));
     const onSaved = vi.fn();
