@@ -100,6 +100,87 @@ describe('general task board touch interaction', () => {
     await act(async () => { end(target, x); });
   };
 
+  it('uses the column under the pointer immediately, even when the wheel target is still the previous column', () => {
+    mount();
+    const outer = title().closest<HTMLElement>('.bg-board')!;
+    const a = title().closest<HTMLElement>('[data-board-cards]')!;
+    const b = screen.getByText(otherTask.title).closest<HTMLElement>('[data-board-cards]')!;
+    for (const node of [a, b, outer]) {
+      Object.defineProperties(node, { clientHeight: { value: 200 }, scrollHeight: { value: 700 } });
+    }
+    const previous = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    const hit = vi.fn().mockReturnValue(title());
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hit });
+    try {
+      const wheel = { deltaY: 48, clientX: 32, clientY: 90 };
+      expect(fireEvent.wheel(outer, wheel)).toBe(false);
+      expect(hit).toHaveBeenCalledWith(32, 90);
+      expect([outer.scrollTop, a.scrollTop, b.scrollTop]).toEqual([0, 48, 0]);
+      hit.mockReturnValue(b);
+      expect(fireEvent.wheel(title(), wheel)).toBe(false);
+      expect([outer.scrollTop, a.scrollTop, b.scrollTop]).toEqual([0, 48, 48]);
+      hit.mockReturnValue(outer);
+      expect(fireEvent.wheel(title(), wheel)).toBe(false);
+      expect([outer.scrollTop, a.scrollTop, b.scrollTop]).toEqual([48, 48, 48]);
+      outer.scrollTop = 500;
+      expect(fireEvent.wheel(title(), wheel)).toBe(false);
+      const short = outer.querySelectorAll('[data-board-cards]')[1];
+      hit.mockReturnValue(short);
+      expect(fireEvent.wheel(title(), wheel)).toBe(false);
+      expect(fireEvent.wheel(short, wheel)).toBe(true);
+      expect([outer.scrollTop, a.scrollTop, b.scrollTop]).toEqual([500, 48, 48]);
+      hit.mockReturnValue(document.body);
+      expect(fireEvent.wheel(title(), wheel)).toBe(true);
+    } finally {
+      if (previous) Object.defineProperty(document, 'elementFromPoint', previous);
+      else Reflect.deleteProperty(document, 'elementFromPoint');
+    }
+  });
+
+  it('hands the next tick to the board at both edges and immediately re-enters on reversal', () => {
+    mount();
+    const text = title();
+    const column = text.closest<HTMLElement>('[data-board-cards]')!;
+    const outer = text.closest<HTMLElement>('.bg-board')!;
+    for (const node of [column, outer]) {
+      Object.defineProperties(node, { clientHeight: { value: 200 }, scrollHeight: { value: 300 } });
+    }
+    outer.scrollTop = 40;
+    const wheel = (deltaY: number) => fireEvent.wheel(text, { deltaY });
+    wheel(100); wheel(20);
+    expect([column.scrollTop, outer.scrollTop]).toEqual([100, 60]);
+    wheel(-100); wheel(-10);
+    expect([column.scrollTop, outer.scrollTop]).toEqual([0, 50]);
+    wheel(10);
+    expect([column.scrollTop, outer.scrollTop]).toEqual([10, 50]);
+    fireEvent.wheel(screen.getByText(otherTask.title), { deltaY: 30 });
+    expect(outer.scrollTop).toBe(80);
+  });
+
+  it('keeps short lists, edges, nested scrollers, modifiers and horizontal gestures native', () => {
+    mount();
+    const text = title();
+    const column = text.closest<HTMLElement>('[data-board-cards]')!;
+    expect(fireEvent.wheel(text, { deltaY: 30 })).toBe(true);
+    Object.defineProperties(column, { clientHeight: { value: 200 }, scrollHeight: { value: 700 } });
+    expect(fireEvent.wheel(text, { deltaY: -30 })).toBe(true);
+    expect(fireEvent.wheel(text, { deltaY: 0.25 })).toBe(true);
+    expect(column.scrollTop).toBe(0);
+    column.scrollTop = 500;
+    expect(fireEvent.wheel(text, { deltaY: 30 })).toBe(true);
+    for (const extra of [{ ctrlKey: true }, { shiftKey: true }, { deltaX: 12 }, { cancelable: false }]) {
+      expect(fireEvent.wheel(text, { deltaY: -30, ...extra })).toBe(true);
+    }
+    const nested = document.createElement('div');
+    column.append(nested);
+    nested.style.overflowY = 'auto';
+    Object.defineProperties(nested, { clientHeight: { value: 100 }, scrollHeight: { value: 200 } });
+    expect(fireEvent.wheel(nested, { deltaY: -30 })).toBe(true);
+    expect(column.scrollTop).toBe(500);
+    expect(fireEvent.wheel(text, { deltaY: -1, deltaMode: WheelEvent.DOM_DELTA_PAGE })).toBe(false);
+    expect(column.scrollTop).toBe(300);
+  });
+
   it('lets vertical wheel input reach the outer board at a column boundary', async () => {
     await mount();
     const column = title().closest('.overflow-y-auto');

@@ -27,6 +27,7 @@ import { taskDepartment, type Department } from '@/lib/department';
 import { useUndoStack } from '@/hooks/useUndoStack';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useBoardSensors } from '@/hooks/useBoardSensors';
+import { useBoardWheel } from '@/hooks/useBoardWheel';
 import { useStatusChangeGate } from '@/hooks/useStatusChangeGate';
 import { statusChangeUpdates } from '@/lib/taskStatusChange';
 import { useNotificationToast } from '@/components/notifications/NotificationToastProvider';
@@ -138,6 +139,7 @@ const BoardView = () => {
   // Completing and starting a sprint, shared with the backlog and the stand-up.
   const sprintFlow = useSprintFlow();
   const [activeId, setActiveId] = useState<string | null>(null);
+  const boardRef = useBoardWheel(activeId !== null);
   // Card fields and the subtask layout are remembered in this browser, like the sort.
   const [initialDisplay] = useState(readBoardDisplay);
   const [cardFields, setCardFields] = useState<CardFieldVisibility>(initialDisplay.cardFields);
@@ -376,7 +378,7 @@ const BoardView = () => {
 
   return (
     <DndContext sensors={sensors} collisionDetection={boardCollision} onDragStart={handleDragStart} onDragEnd={handleDndDragEnd} onDragCancel={handleDragCancel}>
-    <div className="min-w-0 flex-1 overflow-y-auto bg-board">
+    <div ref={boardRef} className="min-w-0 flex-1 overflow-y-auto bg-board">
       {/* Header */}
       <BoardSprintHeader
         selectedProjectId={selectedProjectId}
@@ -510,7 +512,7 @@ const BoardView = () => {
                             <span className="text-sm font-semibold text-foreground truncate">{status.name}</span>
                             <span className="text-xs text-muted-foreground ml-auto">{statusTasks.length}</span>
                           </div>
-                          <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-auto p-2 space-y-2">
+                          <div data-board-cards className="min-h-0 flex-1 overflow-y-auto overscroll-y-auto p-2 space-y-2">
                             {statusTasks.map(task => (
                               <DraggableCard key={task.id} task={task} fields={cardFields} subtaskMode={shownSubtaskMode} customCardFields={customCardFields} />
                             ))}

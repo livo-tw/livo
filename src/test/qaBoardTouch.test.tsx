@@ -56,6 +56,19 @@ describe('QA board touch interaction', () => {
   const title = () => screen.getByText(current.title);
   const overlayVisible = () => screen.queryAllByText(current.title).length === 2;
 
+  it('scrolls cards on the first wheel event, then lets the page take over at the edge', async () => {
+    await mount();
+    const text = title();
+    const column = text.closest<HTMLElement>('[data-board-cards]')!;
+    Object.defineProperties(column, { clientHeight: { value: 200 }, scrollHeight: { value: 260 } });
+    column.style.lineHeight = '20px';
+    expect(fireEvent.wheel(text, { deltaY: 3, deltaMode: WheelEvent.DOM_DELTA_LINE })).toBe(false);
+    expect(column.scrollTop).toBe(60);
+    expect(fireEvent.wheel(text, { deltaY: 30 })).toBe(true);
+    expect(fireEvent.wheel(text, { deltaY: -10 })).toBe(false);
+    expect(column.scrollTop).toBe(50);
+  });
+
   it('lets vertical wheel input reach the outer board at a column boundary', async () => {
     await mount();
     const column = title().closest('.overflow-y-auto');

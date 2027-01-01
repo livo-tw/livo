@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { GripVertical, Inbox } from 'lucide-react';
 import { DndContext, DragOverlay, useDraggable, useDroppable, closestCenter, pointerWithin, type CollisionDetection, type DragEndEvent, type KeyboardCoordinateGetter } from '@dnd-kit/core';
 import { useBoardSensors } from '@/hooks/useBoardSensors';
+import { useBoardWheel } from '@/hooks/useBoardWheel';
 import QaIssueCard from './QaIssueCard';
 import { useQaDisplayConfiguration } from '@/context/QaDisplaySettingsContext';
 import { getQaBoardStates } from '@/lib/qa/displaySettings';
@@ -50,6 +51,7 @@ export default function QaKanban({ client, actor, workflow, filters, reloadToken
   const { t } = useTranslation();
   const { confirm, ConfirmDialog } = useConfirmDialog();
   const [active, setActive] = useState<QaIssue | null>(null), [revision, setRevision] = useState(0);
+  const boardRef = useBoardWheel(active !== null);
   const [busy, setBusy] = useState(false), [refreshing, setRefreshing] = useState(false);
   const [failure, setFailure] = useState<{ error: unknown; issue: QaIssue; uncertain: boolean } | null>(null);
   const [move, setMove] = useState<QaBoardMove | null>(null);
@@ -157,7 +159,7 @@ export default function QaKanban({ client, actor, workflow, filters, reloadToken
       request.current = { issue, command, id: qaId(), label }; void send();
     }
   };
-  return <div className="min-w-0 space-y-3">
+  return <div ref={boardRef} className="min-w-0 space-y-3">
     <p className="text-xs text-muted-foreground">{t('qa.boardHint')}</p>
     {(busy || refreshing) && <p role="status" className="text-sm text-muted-foreground">{t(busy ? 'qa.saving' : 'qa.loading')}</p>}
     {failure && <div className="flex flex-wrap items-center gap-2"><QaFailure error={failure.error} />{failure.uncertain && <button className={qaButton} disabled={busy} onClick={() => void send()}>{t('qa.retry')}</button>}<button className={qaButton} disabled={busy} onClick={refreshBoard}>{t('qa.refresh')}</button>{!failure.uncertain && <button className={qaButton} disabled={busy} onClick={() => openSafely(failure.issue.id)}>{t('qa.openBug')}</button>}</div>}
@@ -240,7 +242,7 @@ function QaColumn({ client, actor, state, states, workflow, grouped, label, filt
   const { setNodeRef, isOver } = useDroppable({ id: `qa-column-${state}` });
   const blockedDrop = !!active && getQaDropIntent(active, actor, states, state).kind === 'blocked';
   return <section ref={setNodeRef} className={`flex min-h-[280px] w-[min(82vw,300px)] min-w-0 shrink-0 snap-start flex-col rounded-lg border bg-background transition-colors md:w-[280px] md:flex-1 md:min-w-[250px] ${isOver ? blockedDrop ? 'border-destructive bg-destructive/5' : 'border-primary bg-primary/5 ring-1 ring-primary/30' : 'border-border/80'}`} aria-label={label}>
-    <header className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-3"><h2 className="flex min-w-0 items-center gap-2 break-words text-sm font-semibold"><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: qaStateColors[state] }} />{label}</h2><span className="rounded bg-background px-2 py-0.5 text-xs font-medium tabular-nums">{total}</span></header><div className="min-h-0 max-h-[max(240px,calc(100dvh-280px))] flex-1 space-y-3 overflow-y-auto overscroll-y-auto p-2.5">
+    <header className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-3"><h2 className="flex min-w-0 items-center gap-2 break-words text-sm font-semibold"><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: qaStateColors[state] }} />{label}</h2><span className="rounded bg-background px-2 py-0.5 text-xs font-medium tabular-nums">{total}</span></header><div data-board-cards className="min-h-0 max-h-[max(240px,calc(100dvh-280px))] flex-1 space-y-3 overflow-y-auto overscroll-y-auto p-2.5">
     {error !== null && <div className="mb-3 space-y-2"><QaFailure error={error} /><button className={qaButton} onClick={() => void load(attemptedOffset.current)}>{t('qa.refresh')}</button></div>}
     <ul className="space-y-2.5">{issues.map(issue => <QaDraggableCard key={issue.id} issue={issue} actor={actor} onOpen={onOpen} disabled={disabled}
       memberNames={result.memberNames} memberProfiles={result.memberProfiles}
